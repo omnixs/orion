@@ -2,53 +2,43 @@
 
 ## 1. Overview
 
-Orion includes:
-- **Unit tests** (C++ based)
-- **DMN Technology Compatibility Kit (TCK)** tests
-- **TCK harness** for verifying correctness against the DMN specification
+Orion validates behavior with three complementary layers:
+- **Unit tests** (`tst_orion`) for parser/evaluator/engine behavior.
+- **TCK runner** (`orion_tck_runner`) for authoritative DMN test-directory execution.
+- **Baseline/regression checks** for CI safety gates.
 
-This document explains how to run all tests and interpret results.
+After Phases 1, 2, 3, 4, and 6, targeted TCK suites should be validated using the dedicated runner, not only the selective unit-test wrapper mode.
 
 ---
 
-## 2. Building Tests
+## 2. Build
 
-### Windows (Visual Studio)
+### Windows
 ```powershell
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
-  -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
 cmake --build build --config Debug
 ```
 
-### Linux (Ninja + GCC)
+### Linux
 ```bash
-cmake -S . -B build-debug -G Ninja `
-  -DCMAKE_BUILD_TYPE=Debug `
-  -DCMAKE_TOOLCHAIN_FILE=~/vcpkg/scripts/buildsystems/vcpkg.cmake
 cmake --build build-debug -j$(nproc)
 ```
 
-Test binaries are generated:
-- Windows: `build\Debug\tst_orion.exe`
-- Linux: `build-debug/tst_orion`
-
 ---
 
-## 3. Running Unit Tests
+## 3. Unit Tests
 
-**Windows:**
+### Windows
 ```powershell
 .\build\Debug\tst_orion.exe --log_level=test_suite
 ```
 
-**Linux:**
+### Linux
 ```bash
 ./build-debug/tst_orion --log_level=test_suite
 ```
 
-Expected output:
+Expected success tail:
 ```
-Running 279 test cases...
 *** No errors detected
 ```
 
@@ -80,78 +70,92 @@ Level 2 must stay at 100%.
 
 ---
 
-## 4. Running DMN TCK Tests
+## 4. TCK Modes (Important)
 
-### 4.1 Quick (Selective) TCK Run
-Runs Level 2 (all 126 tests) + passing Level 3 tests (~35 test directories):
-
-**Windows:**
-```powershell
-.\build\Debug\tst_orion.exe --run_test=dmn_tck_levels/dmn_tck_comprehensive
+### 4.1 Selective mode (`tst_orion` comprehensive test)
+By default, `dmn_tck_comprehensive` in `tst_orion` can skip known-failing Level 3 directories from baseline metadata. You may see lines such as:
+```
+[SKIP] 0013-sort (known to fail in baseline)
 ```
 
-**Linux:**
-```bash
-./build-debug/tst_orion --run_test=dmn_tck_levels/dmn_tck_comprehensive
-```
+This is expected in selective mode and does **not** mean the suite was executed and passed.
 
-Expected runtime: ~0.9 seconds
+### 4.2 Full mode for `tst_orion`
+To force all Level 3 directories:
 
-### 4.2 Full TCK Run (All 3,535 Test Cases)
-Runs ALL Level 2 + Level 3 tests (comprehensive validation):
-
-**Windows:**
+**Windows**
 ```powershell
 $env:ORION_TCK_RUN_ALL="1"
-.\build\Debug\tst_orion.exe --run_test=dmn_tck_levels/dmn_tck_comprehensive
+.\build\Debug\tst_orion.exe --run_test=dmn_tck_levels/dmn_tck_comprehensive --log_level=test_suite
 ```
 
-**Linux:**
+**Linux**
 ```bash
 export ORION_TCK_RUN_ALL=1
-./build-debug/tst_orion --run_test=dmn_tck_levels/dmn_tck_comprehensive
+./build-debug/tst_orion --run_test=dmn_tck_levels/dmn_tck_comprehensive --log_level=test_suite
 ```
 
-Expected runtime: ~25 seconds (Debug mode)
+### 4.3 Authoritative targeted validation (`orion_tck_runner`)
+For feature-claim validation, run targeted suites directly:
 
-Note:
-- Level 2 tests ALWAYS run in full (DMN compliance requirement)
-- Full mode runs all ~120 Level 3 test directories
-- Use for comprehensive validation or debugging
+```powershell
+$tests = @(
+  "0009-append-flatten","0010-concatenate","0011-insert-remove",
+  "0012-list-functions","0013-sort","0061-feel-median-function",
+  "0062-feel-mode-function","0063-feel-stddev-function",
+  "0069-feel-list","0094-feel-product-function",
+  "1155-list-replace-function"
+)
+foreach ($t in $tests) {
+  .\build\Debug\orion_tck_runner.exe --test $t --log_level=error
+  if ($LASTEXITCODE -ne 0) { throw "FAILED: $t" }
+}
+Write-Host "ALL_PHASE2_TARGET_SUITES_PASS"
+```
 
 ---
 
-## 5. TCK Results
+## 5. FEEL Master-Plan Coverage Status
 
-The TCK runner outputs results to console with:
-- Per-test-directory summaries (e.g., "0032-conditionals: 6/6 passed (100.0%)")
-- Overall statistics:
-  - Level 2: X/126 tests
-  - Level 3: X/3,535 tests
-  - Success rate percentages
+### Phase 1 (Trivial functions)
+- Implemented: `odd`, `even`, `number`, `string`, `is`
+- Validation: unit tests + TCK target groups (`0054`, `0055`, `0058`, `0103`) in standard workflow.
 
-Example output:
-```
-[info] Finished: test_cases=3535 passed=484 failed=3051
-[info] DMN TCK Comprehensive Summary: 484/3535 (13.7% success rate)
-```
+### Phase 2 (List functions)
+- Aggregation: `count`, `sum`, `min`, `max`, `mean`, `product`, `median`, `stddev`, `mode`
+- Manipulation: `list contains`, `append`, `concatenate`, `insert before`, `remove`, `reverse`, `index of`, `sublist`, `union`, `distinct values`, `flatten`, `sort`, `list replace`
+- Target suite verification command above currently reports all listed Phase 2 target suites passing.
 
-For detailed diagnostics, check console output during test execution.
+### Phase 3 (Context functions)
+- Implemented: `get value`, `get entries`, `context`, `context put`, `context merge`.
+- Target groups: `0057`, `0080`, `0081`, `1145`, `1146`, `1147`.
+- Validation should include targeted TCK reruns and the dedicated context unit suite.
+
+### Phase 4 (Date/time and durations)
+- Implemented temporal constructors, properties/accessors, calendar functions, and arithmetic support.
+- Target groups include `0007`, `0074`, `0095`-`0098`, `0100`, `1115`-`1117`, `1120`-`1121`, `1148`, and `1149`.
+- Temporal changes must be tested in both `ORION_ENABLE_TZDB=ON` and `OFF` builds.
+
+### Phase 6 (Range functions)
+- Implemented all 14 range/interval functions: `before`, `after`, `meets`, `met by`, `overlaps`, `overlaps before`, `overlaps after`, `finishes`, `finished by`, `includes`, `during`, `starts`, `started by`, and `coincides`.
+- Target groups: `1130-feel-interval-functions` and `1156-range-function`.
+
+### Not in the completed phase set
+- Phase 5: FEEL language constructs.
+- Phase 7: advanced features.
+- Phase 8: existing implementation edge-case fixes.
 
 ---
 
-## 6. Debugging Failures
+## 6. Baseline Files and Updates
 
-If a TCK or unit test fails:
+Baseline CSV files under `dat/tck-baselines/<version>/tck_results.csv` are historical artifacts. They are updated only when a run explicitly writes CSV output (for example via `orion_tck_runner --output-csv ...`) and the resulting file is saved/committed.
 
-1. Locate failing test case in output directory.
-2. Inspect JSON evaluation logs.
-3. Compare expected vs actual FEEL expression results.
-4. If needed, re-run the specific test in verbose mode.
+Running `tst_orion` with output redirection (for example `> temp.txt`) does not update baseline CSV files.
 
 ---
 
-## 7. Tips for Contributors
+## 7. Debugging Failures
 
 - Before PR submission: run **unit tests** + **quick TCK**.
 - For major changes: run **full TCK**.
@@ -161,12 +165,10 @@ If a TCK or unit test fails:
 
 ---
 
-## 8. Summary
+## 8. Contributor Checklist
 
-Orion's comprehensive test suite includes:
-- **279 unit tests** (C++ test cases)
-- **3,535 TCK tests** (DMN specification compliance)
-- **100% Level 2 compliance** (126/126 tests)
-- **13.7% Level 3 coverage** (484/3,535 tests)
-
-Contributors can confidently validate correctness for any code change using these automated tests.
+Before submitting changes:
+1. Build Debug.
+2. Run unit tests (`*** No errors detected`).
+3. Run targeted TCK suites for touched functionality using `orion_tck_runner`.
+4. For broader confidence, run full comprehensive mode with `ORION_TCK_RUN_ALL=1`.
