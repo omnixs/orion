@@ -505,7 +505,7 @@ static void register_profile_benchmarks(ProfileFixtures& profile)
     const auto evaluate_boxed_context = [&profile](benchmark::State& state) {
         for (auto _ : state)
         {
-            const auto result = profile.boxed_context_engine.evaluate(profile.boxed_context_input);
+            auto result = profile.boxed_context_engine.evaluate(profile.boxed_context_input);
             benchmark::DoNotOptimize(result);
         }
         state.counters["largest_alloc_bytes"] = static_cast<double>(profile.boxed_context_largest_alloc);
@@ -515,7 +515,7 @@ static void register_profile_benchmarks(ProfileFixtures& profile)
     benchmark::RegisterBenchmark("BM_DecisionTableFunctionEntries", [&profile](benchmark::State& state) {
         for (auto _ : state)
         {
-            const auto result = profile.function_entries_engine.evaluate(profile.function_entries_input);
+            auto result = profile.function_entries_engine.evaluate(profile.function_entries_input);
             benchmark::DoNotOptimize(result);
         }
     });
@@ -523,7 +523,7 @@ static void register_profile_benchmarks(ProfileFixtures& profile)
         orion::bre::feel::Lexer lexer;
         for (auto _ : state)
         {
-            const auto tokens = lexer.tokenize(profile.large_expression);
+            auto tokens = lexer.tokenize(profile.large_expression);
             benchmark::DoNotOptimize(tokens);
         }
         state.counters["largest_alloc_bytes"] = static_cast<double>(profile.large_tokenize_largest_alloc);

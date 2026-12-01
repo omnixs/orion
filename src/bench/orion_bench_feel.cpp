@@ -302,7 +302,7 @@ int main(int argc, char** argv)
         Lexer lexer;
         for (auto _ : state)
         {
-            const auto tokens = lexer.tokenize(large_expression);
+            auto tokens = lexer.tokenize(large_expression);
             benchmark::DoNotOptimize(tokens);
         }
     })->Unit(benchmark::kNanosecond);

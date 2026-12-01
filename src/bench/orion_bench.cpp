@@ -432,7 +432,7 @@ static void BM_BoxedContextFilterChain(benchmark::State& state) {
     const auto input = orion::bench::make_boxed_context_filter_input();
     orion::bench::check_boxed_context_filter_result(engine.evaluate(input));
     for (auto _ : state) {
-        const auto result = engine.evaluate(input);
+        auto result = engine.evaluate(input);
         benchmark::DoNotOptimize(result);
     }
 }
