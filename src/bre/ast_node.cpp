@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <array>
 #include <iomanip>
+#include <optional>
 
 namespace orion::bre
 {
@@ -256,7 +257,7 @@ namespace orion::bre
         }
 
         /**
-         * @brief Resolve a variable from context with multiple naming variants
+         * @brief Find a variable in context with multiple naming variants
          * 
          * Tries multiple variations of the variable name to handle DMN naming flexibility:
          * - Exact match
@@ -264,13 +265,15 @@ namespace orion::bre
          * - Lowercase
          * - Lowercase with underscores
          * - No spaces
+         *
+         * @return Pointer into @p context, or nullptr when no variant is defined
          */
-        json resolveVariable(std::string_view name, const json& context)
+        const json* find_variable(std::string_view name, const json& context)
         {
             // Try exact match first (hot path — avoids all string allocations)
             if (auto it = context.find(name); it != context.end())
             {
-                return *it;
+                return &*it;
             }
             
             // Try with underscores instead of spaces (only if name contains spaces)
@@ -280,7 +283,7 @@ namespace orion::bre
                 std::replace(underscored.begin(), underscored.end(), ' ', '_');
                 if (auto it = context.find(underscored); it != context.end())
                 {
-                    return *it;
+                    return &*it;
                 }
                 
                 // Try lowercase with underscores
@@ -290,7 +293,7 @@ namespace orion::bre
                 {
                     if (auto it = context.find(lower_us); it != context.end())
                     {
-                        return *it;
+                        return &*it;
                     }
                 }
                 
@@ -299,7 +302,7 @@ namespace orion::bre
                 nospace.erase(std::remove(nospace.begin(), nospace.end(), ' '), nospace.end());
                 if (auto it = context.find(nospace); it != context.end())
                 {
-                    return *it;
+                    return &*it;
                 }
             }
             
@@ -320,15 +323,69 @@ namespace orion::bre
                     std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
                     if (auto it = context.find(lower); it != context.end())
                     {
-                        return *it;
+                        return &*it;
                     }
                 }
             }
-            
-            // Variable not found
+            return nullptr;
+        }
+
+        json resolveVariable(std::string_view name, const json& context)
+        {
+            if (const json* value = find_variable(name, context))
+            {
+                return *value;
+            }
             std::ostringstream oss;
             oss << "Undefined variable: '" << name << "'";
             throw std::runtime_error(oss.str());
+        }
+
+        // True when every name the selector reads resolves in scope, so evaluating it there cannot
+        // fail on an item field. Constructs that bind their own names are treated as unresolved.
+        bool names_resolve_in(const ASTNode& node, const json& scope)
+        {
+            switch (node.type)
+            {
+                case ASTNodeType::VARIABLE:
+                    return find_variable(node.value, scope) != nullptr;
+                case ASTNodeType::FOR_EXPR:
+                case ASTNodeType::QUANTIFIED_EXPR:
+                case ASTNodeType::LITERAL_CONTEXT:
+                    return false;
+                case ASTNodeType::FILTER_EXPR:
+                    // The nested predicate runs in its own item scope
+                    return !node.children.empty() && names_resolve_in(*node.children.front(), scope);
+                default:
+                    break;
+            }
+            const auto resolves = [&scope](const std::unique_ptr<ASTNode>& child) {
+                return !child || names_resolve_in(*child, scope);
+            };
+            return std::ranges::all_of(node.children, resolves) &&
+                std::ranges::all_of(node.parameters, [&resolves](const FunctionParameter& param) {
+                    return resolves(param.valueExpr);
+                });
+        }
+
+        // DMN 1.5 §10.3.2.5: a selector that evaluates to a number is an index, anything else a predicate.
+        std::optional<json> try_evaluate_index(const ASTNode& selector, const json& input,
+                                               const EvaluationContext& eval_ctx)
+        {
+            if (is_boolean_expression(selector) || !names_resolve_in(selector, input))
+            {
+                return std::nullopt;
+            }
+            try
+            {
+                json value = selector.evaluate(input, eval_ctx);
+                if (value.is_number()) return value;
+            }
+            catch (const std::exception&)
+            {
+                // Not usable as an index; the selector is evaluated per item instead
+            }
+            return std::nullopt;
         }
         
         /**
@@ -356,7 +413,30 @@ namespace orion::bre
             return true; // Non-empty objects/arrays are truthy
         }
     }
-    
+
+    bool is_boolean_expression(const ASTNode& node) noexcept
+    {
+        switch (node.type)
+        {
+            case ASTNodeType::BETWEEN:
+            case ASTNodeType::INSTANCE_OF:
+            case ASTNodeType::UNARY_TEST:
+            case ASTNodeType::QUANTIFIED_EXPR:
+                return true;
+            case ASTNodeType::UNARY_OP:
+            case ASTNodeType::FUNCTION_CALL:
+                return node.value == "not";
+            case ASTNodeType::LITERAL_NUMBER:
+                return node.literal_value.is_boolean();
+            case ASTNodeType::BINARY_OP:
+                return node.value == "<" || node.value == ">" || node.value == "<=" || node.value == ">=" ||
+                    node.value == "=" || node.value == "==" || node.value == "!=" || node.value == "and" ||
+                    node.value == "or" || node.value == "in";
+            default:
+                return false;
+        }
+    }
+
     json ASTNode::evaluate(const json& input, const EvaluationContext& eval_ctx) const
     {
         switch (type)
@@ -1703,11 +1783,9 @@ namespace orion::bre
                 
                 auto& filter = children[1];
                 
-                // Check if filter is a numeric index
-                auto idx_val = filter->evaluate(input, eval_ctx);
-                if (idx_val.is_number())
+                if (const auto idx_val = try_evaluate_index(*filter, input, eval_ctx))
                 {
-                    int idx = static_cast<int>(idx_val.get<double>());
+                    int idx = static_cast<int>(idx_val->get<double>());
                     int size = static_cast<int>(list_val.size());
                     
                     if (idx > 0 && idx <= size) return list_val[idx - 1];
@@ -1755,7 +1833,16 @@ namespace orion::bre
                         }
                     }
                     
-                    auto cond_result = filter->evaluate(local_ctx, eval_ctx);
+                    json cond_result;
+                    try
+                    {
+                        cond_result = filter->evaluate(local_ctx, eval_ctx);
+                    }
+                    catch (const std::exception&)
+                    {
+                        // A predicate that cannot be evaluated for this item (e.g. missing field) is not true
+                        continue;
+                    }
                     if (cond_result.is_boolean() && cond_result.get<bool>())
                     {
                         result.push_back(item);

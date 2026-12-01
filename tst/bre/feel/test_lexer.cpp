@@ -220,6 +220,28 @@ BOOST_AUTO_TEST_CASE(TestComplexExpression)
     BOOST_CHECK_EQUAL(tokens[6].text, "5");
 }
 
+BOOST_AUTO_TEST_CASE(TestFilterClosingBracketAfterValueKeywords)
+{
+    Lexer lexer;
+    for (const std::string_view expression : {
+             "for x in xs[b != null] return x.a",
+             "for x in xs[b = true] return x.a",
+             "for x in xs[b = false] return x.a"})
+    {
+        const auto tokens = lexer.tokenize(expression);
+        bool found_closing_bracket = false;
+        for (const auto& token : tokens)
+        {
+            if (token.text == "]")
+            {
+                found_closing_bracket = true;
+                BOOST_CHECK_EQUAL(token.type, TokenType::RBRACKET);
+            }
+        }
+        BOOST_CHECK(found_closing_bracket);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(TestStringConcatenation)
 {
     Lexer lexer;

@@ -116,7 +116,13 @@ namespace orion::bre::feel {
                 // FEEL alias for open lower-exclusive bound: ]a..b]
                 if (prev_allows_open_range && next_starts_value)
                 {
-                    type = TokenType::LPAREN;
+                    // Of the token kinds allowed before the alias, only these keywords can end an operand.
+                    const bool prev_is_value_keyword = pt == TokenType::KEYWORD &&
+                        (tokens.back().text == "null" || tokens.back().text == "true" || tokens.back().text == "false");
+                    if (!prev_is_value_keyword)
+                    {
+                        type = TokenType::LPAREN;
+                    }
                 }
                 break;
             }

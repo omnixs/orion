@@ -300,6 +300,7 @@ if(ORION_BUILD_TESTS)
       tst/bre/test_native_api.cpp
       tst/bre/test_hit_policy_debug.cpp
       tst/bre/test_decision_semantics.cpp
+      tst/bre/test_boxed_context_filters.cpp
       tst/bre/test_airline_ticketing.cpp
       tst/bre/test_namespace_support.cpp
       tst/bre/test_drg_compliance.cpp
@@ -360,6 +361,7 @@ if(ORION_BUILD_TESTS)
     tst/bre/test_main.cpp
     tst/bre/test_hit_policy_debug.cpp
     tst/bre/test_decision_semantics.cpp
+    tst/bre/test_boxed_context_filters.cpp
     tst/bre/test_airline_ticketing.cpp
     # TCK-specific tests
     tst/bre/tck/test_tck_runner.cpp
@@ -388,6 +390,7 @@ if(ORION_BUILD_TESTS)
   if(TARGET benchmark::benchmark)
     add_executable(orion-bench src/bench/orion_bench.cpp src/api/spdlog_logger.cpp src/common/log.cpp)
     target_link_libraries(orion-bench PRIVATE orion_lib benchmark::benchmark spdlog::spdlog)
+    target_compile_definitions(orion-bench PRIVATE ORION_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     set_property(TARGET orion-bench PROPERTY VS_GLOBAL_IntDir "$(Configuration)\\$(ProjectName)\\")
     source_group(TREE ${CMAKE_SOURCE_DIR} FILES src/bench/orion_bench.cpp)
 
@@ -397,6 +400,7 @@ if(ORION_BUILD_TESTS)
     target_link_libraries(orion-bench-allocs PRIVATE orion_lib benchmark::benchmark
         $<TARGET_NAME_IF_EXISTS:spdlog::spdlog>)
     target_include_directories(orion-bench-allocs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_definitions(orion-bench-allocs PRIVATE ORION_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     # GCC 13 static-analysis false-positive: it inlines through operator new→malloc
     # and operator delete(void*,size_t)→free and flags them as "mismatched".
     # This is the intended pattern for globally overriding new/delete with malloc.
@@ -411,6 +415,7 @@ if(ORION_BUILD_TESTS)
     target_link_libraries(orion-bench-feel PRIVATE orion_lib benchmark::benchmark
         $<TARGET_NAME_IF_EXISTS:spdlog::spdlog>)
     target_include_directories(orion-bench-feel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_definitions(orion-bench-feel PRIVATE ORION_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     set_property(TARGET orion-bench-feel PROPERTY VS_GLOBAL_IntDir "$(Configuration)\\$(ProjectName)\\")
     source_group(TREE ${CMAKE_SOURCE_DIR} FILES src/bench/orion_bench_feel.cpp)
 

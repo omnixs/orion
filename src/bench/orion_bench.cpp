@@ -25,6 +25,7 @@
 #include <orion/api/engine.hpp>
 #include <orion/api/logger.hpp>
 #include <orion/api/spdlog_logger.hpp>
+#include "orion_profile_bench_fixture.hpp"
 #include <string>
 #include <stdexcept>
 
@@ -424,6 +425,18 @@ static void BM_OrderDiscount_Largest(benchmark::State& state) {
     }
 }
 
+static void BM_BoxedContextFilterChain(benchmark::State& state) {
+    BusinessRulesEngine engine;
+    const auto loaded = engine.load_dmn_model(orion::bench::read_boxed_context_filter_dmn());
+    if (!loaded) throw std::runtime_error("Failed to load boxed-context filter benchmark model: " + loaded.error());
+    const auto input = orion::bench::make_boxed_context_filter_input();
+    orion::bench::check_boxed_context_filter_result(engine.evaluate(input));
+    for (auto _ : state) {
+        const auto result = engine.evaluate(input);
+        benchmark::DoNotOptimize(result);
+    }
+}
+
 // ============================================================================
 // Register Benchmarks
 // ============================================================================
@@ -445,6 +458,7 @@ BENCHMARK(BM_OrderDiscount_Medium);
 BENCHMARK(BM_OrderDiscount_Large);
 BENCHMARK(BM_OrderDiscount_Larger);
 BENCHMARK(BM_OrderDiscount_Largest);
+BENCHMARK(BM_BoxedContextFilterChain);
 
 int main(int argc, char** argv) {
     // Initialize logger for benchmarks (use null logger to avoid overhead)

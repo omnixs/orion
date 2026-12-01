@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" namespace="boxed-context-filter-test" id="boxed_context_filter" name="boxed_context_filter">
+  <inputData id="i_xs" name="xs"><variable name="xs" typeRef="Any"/></inputData>
+  <decision id="d_profile" name="profile">
+    <variable name="profile" typeRef="Any"/>
+    <informationRequirement><requiredInput href="#i_xs"/></informationRequirement>
+    <context>
+      <contextEntry><variable name="selected"/><literalExpression><text>for x in xs[b != null] return x.a</text></literalExpression></contextEntry>
+      <contextEntry><variable name="selectedCount"/><literalExpression><text>count(xs[b != null])</text></literalExpression></contextEntry>
+      <contextEntry><variable name="selectedTotal"/><literalExpression><text>sum(for x in xs[b != null] return x.a)</text></literalExpression></contextEntry>
+      <contextEntry><variable name="selectedAgain"/><literalExpression><text>for x in xs[a &gt; 1 and b != null] return x.a</text></literalExpression></contextEntry>
+      <contextEntry><variable name="flag"/><literalExpression><text>if count(xs[b != null]) &gt; 0 then true else false</text></literalExpression></contextEntry>
+      <contextEntry><variable name="value06"/><literalExpression><text>6</text></literalExpression></contextEntry>
+      <contextEntry><variable name="value07"/><literalExpression><text>7</text></literalExpression></contextEntry>
+      <contextEntry><variable name="value08"/><literalExpression><text>8</text></literalExpression></contextEntry>
+      <contextEntry><variable name="value09"/><literalExpression><text>9</text></literalExpression></contextEntry>
+      <contextEntry><variable name="value10"/><literalExpression><text>10</text></literalExpression></contextEntry>
+      <contextEntry><variable name="value11"/><literalExpression><text>11</text></literalExpression></contextEntry>
+      <contextEntry><variable name="value12"/><literalExpression><text>12</text></literalExpression></contextEntry>
+      <contextEntry><variable name="value13"/><literalExpression><text>13</text></literalExpression></contextEntry>
+      <contextEntry><variable name="value14"/><literalExpression><text>14</text></literalExpression></contextEntry>
+      <contextEntry><literalExpression><text>{selected: selected, selectedCount: selectedCount, selectedTotal: selectedTotal, selectedAgain: selectedAgain, flag: flag}</text></literalExpression></contextEntry>
+    </context>
+  </decision>
+</definitions>

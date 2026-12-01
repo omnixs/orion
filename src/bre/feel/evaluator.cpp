@@ -376,6 +376,11 @@ namespace orion::bre::feel {
             return std::nullopt; // Not something we can handle here
         }
 
+        if (!is_boolean_expression(*selector_ast))
+        {
+            return std::nullopt;
+        }
+
         json out = json::array();
         json local_ctx = input.is_object() ? input : json::object();
         std::vector<std::string> injected_keys;

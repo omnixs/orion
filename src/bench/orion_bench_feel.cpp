@@ -58,6 +58,7 @@
 #include <orion/bre/feel/parser.hpp>
 #include <orion/bre/feel/regex_cache.hpp>
 #include <nlohmann/json.hpp>
+#include "orion_profile_bench_fixture.hpp"
 
 #include <cstdio>
 #include <functional>
@@ -296,6 +297,15 @@ int main(int argc, char** argv)
     orion::api::Logger::instance().set_logger(nullptr);
 
     register_all();
+    std::string large_expression = orion::bench::make_large_context_expression();
+    benchmark::RegisterBenchmark("BM_LargeExpressionTokenize", [&large_expression](benchmark::State& state) {
+        Lexer lexer;
+        for (auto _ : state)
+        {
+            const auto tokens = lexer.tokenize(large_expression);
+            benchmark::DoNotOptimize(tokens);
+        }
+    })->Unit(benchmark::kNanosecond);
 
     ::benchmark::Initialize(&argc, argv);
     if (::benchmark::ReportUnrecognizedArguments(argc, argv)) return 1;

@@ -315,6 +315,13 @@ namespace orion::bre
     };
 
     /**
+     * @brief Check whether an expression is boolean by construction (comparison, logic, test)
+     *
+     * Used to tell list filter predicates from index selectors without evaluating them.
+     */
+    [[nodiscard]] bool is_boolean_expression(const ASTNode& node) noexcept;
+
+    /**
      * @brief Stream operator for ASTNodeType
      * 
      * Enables printing ASTNodeType enum values to streams (useful for debugging and testing).
