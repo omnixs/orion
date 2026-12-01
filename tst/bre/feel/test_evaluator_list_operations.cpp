@@ -290,6 +290,40 @@ BOOST_AUTO_TEST_CASE(test_filter_computed_numeric_selectors_are_indexes)
     }
 }
 
+BOOST_AUTO_TEST_CASE(test_filter_numeric_selector_with_unused_branch_or_local_binding)
+{
+    const json input = {{"xs", {10, 20}}};
+
+    for (const auto& evaluate : {evaluate_text, evaluate_ast})
+    {
+        BOOST_CHECK_EQUAL(evaluate("xs[if true then 2 else missing]", input), 20);
+        BOOST_CHECK_EQUAL(evaluate("xs[count(for x in [1, 2] return x)]", input), 20);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_filter_index_beyond_int_range_is_null)
+{
+    const json input = {{"xs", {10, 20}}};
+
+    for (const auto& evaluate : {evaluate_text, evaluate_ast})
+    {
+        BOOST_CHECK(evaluate("xs[2147483648]", input).is_null());
+        BOOST_CHECK(evaluate("xs[-2147483648]", input).is_null());
+        BOOST_CHECK(evaluate("xs[9223372036854775807]", input).is_null());
+        BOOST_CHECK(evaluate("xs[-9223372036854775807]", input).is_null());
+        BOOST_CHECK_EQUAL(evaluate("xs[-2]", input), 10);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_filter_applies_after_standalone_function_call)
+{
+    const std::string replaced = "list replace([1, 2], function(x, y) x = 1, 9)[keep]";
+    BOOST_CHECK(evaluate_text(replaced, {{"keep", false}}) == json::array());
+    BOOST_CHECK(evaluate_text(replaced, {{"keep", true}}) == json::array({9, 2}));
+    BOOST_CHECK_EQUAL(evaluate_text("list replace([1, 2], function(x, y) x = 1, 9)[2]", json::object()), 2);
+    BOOST_CHECK_EQUAL(evaluate_text("sort([3, 1, 2], function(x, y) x < y)[1]", json::object()), 1);
+}
+
 BOOST_AUTO_TEST_CASE(test_filter_items_missing_a_field_are_not_selected)
 {
     const json input = {

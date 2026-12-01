@@ -13,6 +13,7 @@
 #include <orion/bre/feel/lexer.hpp>
 #include <orion/bre/feel/evaluator.hpp>
 #include <orion/bre/feel/regex_cache.hpp>
+#include <algorithm>
 
 using namespace orion::bre::feel;
 
@@ -229,16 +230,9 @@ BOOST_AUTO_TEST_CASE(TestFilterClosingBracketAfterValueKeywords)
              "for x in xs[b = false] return x.a"})
     {
         const auto tokens = lexer.tokenize(expression);
-        bool found_closing_bracket = false;
-        for (const auto& token : tokens)
-        {
-            if (token.text == "]")
-            {
-                found_closing_bracket = true;
-                BOOST_CHECK_EQUAL(token.type, TokenType::RBRACKET);
-            }
-        }
-        BOOST_CHECK(found_closing_bracket);
+        const auto closing = std::ranges::find_if(tokens, [](const Token& token) { return token.text == "]"; });
+        BOOST_REQUIRE(closing != tokens.end());
+        BOOST_CHECK_EQUAL(closing->type, TokenType::RBRACKET);
     }
 }
 

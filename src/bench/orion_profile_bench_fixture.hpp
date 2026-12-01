@@ -6,25 +6,15 @@
 
 #pragma once
 
+#include "orion_bench_fixture_dmn.hpp"
 #include <nlohmann/json.hpp>
 #include <cstddef>
-#include <fstream>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 
 namespace orion::bench
 {
-inline std::string read_boxed_context_filter_dmn()
-{
-    std::ifstream file(ORION_SOURCE_DIR "/tst/data/boxed_context_filter_chain.dmn", std::ios::binary);
-    if (!file) throw std::runtime_error("Unable to open tst/data/boxed_context_filter_chain.dmn");
-    std::ostringstream content;
-    content << file.rdbuf();
-    return content.str();
-}
-
 inline nlohmann::json make_boxed_context_filter_input()
 {
     return {{"xs", {{{"a", 1}, {"b", nullptr}}, {{"a", 2}, {"b", 3}}}}};

@@ -59,6 +59,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <limits>
+#include <optional>
 
 #ifdef _WIN32
 #  include <malloc.h>
@@ -334,7 +335,7 @@ struct ProfileFixtures
 
     ProfileFixtures()
     {
-        const auto context_result = boxed_context_engine.load_dmn_model(orion::bench::read_boxed_context_filter_dmn());
+        const auto context_result = boxed_context_engine.load_dmn_model(orion::bench::k_boxed_context_filter_dmn);
         if (!context_result) throw std::runtime_error("Failed to load boxed-context filter benchmark model");
         orion::bench::check_boxed_context_filter_result(boxed_context_engine.evaluate(boxed_context_input));
 
@@ -356,6 +357,26 @@ struct ProfileFixtures
         });
         large_expression_chars_per_token = static_cast<double>(large_expression.size()) / static_cast<double>(token_count);
     }
+};
+
+// Built on first use so unselected or listed-only runs skip it; setup never counts as workload allocations.
+class LazyProfileFixtures
+{
+public:
+    ProfileFixtures& get()
+    {
+        if (!fixtures_)
+        {
+            const bool tracking = t_tracking;
+            t_tracking = false;
+            fixtures_.emplace();
+            t_tracking = tracking;
+        }
+        return *fixtures_;
+    }
+
+private:
+    std::optional<ProfileFixtures> fixtures_;
 };
 
 // Global fixtures — constructed once, shared across all iterations.
@@ -500,34 +521,44 @@ static void BM_Feel_Eval_Compare_Allocs(benchmark::State& state)
     }
 }
 
-static void register_profile_benchmarks(ProfileFixtures& profile)
+static void register_profile_benchmarks(LazyProfileFixtures& fixtures)
 {
-    const auto evaluate_boxed_context = [&profile](benchmark::State& state) {
+    // Counter maps allocate, so they are filled only in passes the MemoryManager does not track.
+    const auto evaluate_boxed_context = [&fixtures](benchmark::State& state) {
+        auto& profile = fixtures.get();
         for (auto _ : state)
         {
             auto result = profile.boxed_context_engine.evaluate(profile.boxed_context_input);
             benchmark::DoNotOptimize(result);
         }
-        state.counters["largest_alloc_bytes"] = static_cast<double>(profile.boxed_context_largest_alloc);
+        if (!t_tracking)
+        {
+            state.counters["largest_alloc_bytes"] = static_cast<double>(profile.boxed_context_largest_alloc);
+        }
     };
     benchmark::RegisterBenchmark("BM_BoxedContextFilterChain_Timing", evaluate_boxed_context);
     benchmark::RegisterBenchmark("BM_BoxedContextFilterChain_Allocs", evaluate_boxed_context);
-    benchmark::RegisterBenchmark("BM_DecisionTableFunctionEntries", [&profile](benchmark::State& state) {
+    benchmark::RegisterBenchmark("BM_DecisionTableFunctionEntries", [&fixtures](benchmark::State& state) {
+        auto& profile = fixtures.get();
         for (auto _ : state)
         {
             auto result = profile.function_entries_engine.evaluate(profile.function_entries_input);
             benchmark::DoNotOptimize(result);
         }
     });
-    benchmark::RegisterBenchmark("BM_LargeExpressionTokenize_Allocs", [&profile](benchmark::State& state) {
+    benchmark::RegisterBenchmark("BM_LargeExpressionTokenize_Allocs", [&fixtures](benchmark::State& state) {
+        auto& profile = fixtures.get();
         orion::bre::feel::Lexer lexer;
         for (auto _ : state)
         {
             auto tokens = lexer.tokenize(profile.large_expression);
             benchmark::DoNotOptimize(tokens);
         }
-        state.counters["largest_alloc_bytes"] = static_cast<double>(profile.large_tokenize_largest_alloc);
-        state.counters["chars_per_token"] = profile.large_expression_chars_per_token;
+        if (!t_tracking)
+        {
+            state.counters["largest_alloc_bytes"] = static_cast<double>(profile.large_tokenize_largest_alloc);
+            state.counters["chars_per_token"] = profile.large_expression_chars_per_token;
+        }
     });
 }
 
@@ -566,7 +597,7 @@ int main(int argc, char** argv)
     // are not counted in the benchmark measurements.
     SimpleFixture simple_fixture;
     MediumFixture medium_fixture;
-    ProfileFixtures profile_fixtures;
+    LazyProfileFixtures profile_fixtures;
     g_simple = &simple_fixture;
     g_medium = &medium_fixture;
     register_profile_benchmarks(profile_fixtures);

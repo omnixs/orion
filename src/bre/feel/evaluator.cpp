@@ -161,6 +161,39 @@ namespace orion::bre::feel {
         return last_pos;
     }
 
+    // Position of the ')' closing the '(' at @p open, skipping string literals.
+    [[nodiscard]] std::optional<size_t> find_closing_paren(std::string_view text, size_t open)
+    {
+        int depth = 0;
+        bool in_string = false;
+        for (size_t i = open; i < text.size(); ++i)
+        {
+            const char c = text[i];
+            if (c == '"' && (i == 0 || text[i - 1] != '\\'))
+            {
+                in_string = !in_string;
+            }
+            else if (!in_string && c == '(')
+            {
+                ++depth;
+            }
+            else if (!in_string && c == ')' && --depth == 0)
+            {
+                return i;
+            }
+        }
+        return std::nullopt;
+    }
+
+    // A standalone call handler applies only when its call is the whole expression (no trailing filter etc.).
+    [[nodiscard]] std::optional<size_t> whole_expression_call_paren(std::string_view expr, size_t lparen)
+    {
+        if (lparen == std::string_view::npos) return std::nullopt;
+        const auto rparen = find_closing_paren(expr, lparen);
+        if (!rparen.has_value() || *rparen != expr.size() - 1) return std::nullopt;
+        return rparen;
+    }
+
     std::optional<json> try_evaluate_sort_with_lambda_precedes(
         std::string_view expression,
         const json& input,
@@ -176,11 +209,12 @@ namespace orion::bre::feel {
 
         const std::string expr(trimmed);
         size_t lparen = expr.find('(');
-        size_t rparen = expr.rfind(')');
-        if (lparen == std::string::npos || rparen == std::string::npos || rparen <= lparen)
+        const auto call_end = whole_expression_call_paren(expr, lparen);
+        if (!call_end.has_value())
         {
             return std::nullopt;
         }
+        const size_t rparen = *call_end;
 
         std::string args_str = expr.substr(lparen + 1, rparen - lparen - 1);
         auto args = split_top_level_arguments(args_str);
@@ -355,9 +389,14 @@ namespace orion::bre::feel {
         }
 
         json base_val = Evaluator::evaluate(base_expr, input, eval_ctx);
-        if (base_val.is_null() || !base_val.is_array())
+        if (base_val.is_null())
         {
             return json(nullptr);
+        }
+        // DMN: singleton coercion - non-list value treated as [value]
+        if (!base_val.is_array())
+        {
+            base_val = json::array({base_val});
         }
 
         // Parse the selector once and reuse the AST for every element. Calling
@@ -376,57 +415,7 @@ namespace orion::bre::feel {
             return std::nullopt; // Not something we can handle here
         }
 
-        if (!is_boolean_expression(*selector_ast))
-        {
-            return std::nullopt;
-        }
-
-        json out = json::array();
-        json local_ctx = input.is_object() ? input : json::object();
-        std::vector<std::string> injected_keys;
-
-        for (const auto& item : base_val)
-        {
-            // Undo the previous item's injections so its properties do not leak
-            // into the predicate evaluation of subsequent items.
-            for (const auto& key : injected_keys)
-            {
-                if (auto original = input.find(key); original != input.end())
-                {
-                    local_ctx[key] = *original;
-                }
-                else
-                {
-                    local_ctx.erase(key);
-                }
-            }
-            injected_keys.clear();
-
-            local_ctx["item"] = item;
-            if (item.is_object())
-            {
-                for (auto it = item.begin(); it != item.end(); ++it)
-                {
-                    local_ctx[it.key()] = it.value();
-                    injected_keys.push_back(it.key());
-                }
-            }
-
-            try
-            {
-                json pred = selector_ast->evaluate(local_ctx, eval_ctx);
-                if (pred.is_boolean() && pred.get<bool>())
-                {
-                    out.push_back(item);
-                }
-            }
-            catch (const std::exception&)
-            {
-                // Missing properties or type errors in selector evaluate as non-match for filtering.
-            }
-        }
-
-        return out;
+        return apply_list_selector(base_val, *selector_ast, input, eval_ctx);
     }
 
     std::optional<json> try_evaluate_list_replace_match_overload(
@@ -443,11 +432,12 @@ namespace orion::bre::feel {
 
         const std::string expr(trimmed);
         size_t lparen = expr.find('(');
-        size_t rparen = expr.rfind(')');
-        if (lparen == std::string::npos || rparen == std::string::npos || rparen <= lparen)
+        const auto call_end = whole_expression_call_paren(expr, lparen);
+        if (!call_end.has_value())
         {
             return std::nullopt;
         }
+        const size_t rparen = *call_end;
 
         std::string args_str = expr.substr(lparen + 1, rparen - lparen - 1);
         auto args = split_top_level_arguments(args_str);
