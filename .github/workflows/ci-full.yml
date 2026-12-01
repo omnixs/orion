@@ -75,8 +75,10 @@ jobs:
         New-Item -ItemType Directory -Force -Path "${{ matrix.vcpkg_archives }}" | Out-Null
         New-Item -ItemType Directory -Force -Path "${{ matrix.vcpkg_downloads }}" | Out-Null
         git clone https://github.com/microsoft/vcpkg.git "${{ matrix.vcpkg_root }}"
+        if ($LASTEXITCODE -ne 0) { throw 'vcpkg clone failed.' }
         git -C "${{ matrix.vcpkg_root }}" checkout --detach $env:VCPKG_COMMIT
-        & "${{ matrix.vcpkg_root }}\bootstrap-vcpkg.bat"
+        if ($LASTEXITCODE -ne 0) { throw 'vcpkg pinned checkout failed.' }
+        ./tools/scripts/bootstrap_vcpkg_windows.ps1 -VcpkgRoot "${{ matrix.vcpkg_root }}"
 
         Add-Content -Path $env:GITHUB_ENV -Value "VCPKG_ROOT=${{ matrix.vcpkg_root }}"
         Add-Content -Path $env:GITHUB_ENV -Value "VCPKG_DEFAULT_BINARY_CACHE=${{ matrix.vcpkg_archives }}"

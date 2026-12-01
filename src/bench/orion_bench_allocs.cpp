@@ -78,14 +78,19 @@ thread_local std::int64_t t_free_bytes   = 0;   // for net_heap_growth
 thread_local bool         t_tracking     = false;
 thread_local bool         t_in_hook      = false;
 thread_local std::int64_t t_largest_alloc = 0;
+thread_local constinit std::int64_t t_probe_bytes = 0;
 thread_local bool         t_probing      = false;
 
 inline void record_alloc(std::size_t size) noexcept
 {
     if (t_in_hook) return;
-    if (t_probing && static_cast<std::int64_t>(size) > t_largest_alloc)
+    if (t_probing)
     {
-        t_largest_alloc = static_cast<std::int64_t>(size);
+        t_probe_bytes += static_cast<std::int64_t>(size);
+        if (static_cast<std::int64_t>(size) > t_largest_alloc)
+        {
+            t_largest_alloc = static_cast<std::int64_t>(size);
+        }
     }
     if (!t_tracking) return;
     t_in_hook = true;
@@ -99,6 +104,7 @@ template <typename Fn>
 std::int64_t largest_allocation_of(Fn&& fn)
 {
     t_largest_alloc = 0;
+    t_probe_bytes = 0;
     t_probing = true;
     fn();
     t_probing = false;
@@ -330,7 +336,10 @@ struct ProfileFixtures
     nlohmann::json function_entries_input{{"elapsed", "PT20H"}};
     std::string large_expression = orion::bench::make_large_context_expression();
     std::int64_t boxed_context_largest_alloc = 0;
+    std::int64_t boxed_context_bytes_per_iter = 0;
+    std::int64_t function_entries_bytes_per_iter = 0;
     std::int64_t large_tokenize_largest_alloc = 0;
+    std::int64_t large_tokenize_bytes_per_iter = 0;
     double large_expression_chars_per_token = 0.0;
 
     ProfileFixtures()
@@ -350,11 +359,17 @@ struct ProfileFixtures
         boxed_context_largest_alloc = largest_allocation_of([this] {
             benchmark::DoNotOptimize(boxed_context_engine.evaluate(boxed_context_input));
         });
+        boxed_context_bytes_per_iter = t_probe_bytes;
+        largest_allocation_of([this] {
+            benchmark::DoNotOptimize(function_entries_engine.evaluate(function_entries_input));
+        });
+        function_entries_bytes_per_iter = t_probe_bytes;
         orion::bre::feel::Lexer lexer;
         std::size_t token_count = 0;
         large_tokenize_largest_alloc = largest_allocation_of([&] {
             token_count = lexer.tokenize(large_expression).size();
         });
+        large_tokenize_bytes_per_iter = t_probe_bytes;
         large_expression_chars_per_token = static_cast<double>(large_expression.size()) / static_cast<double>(token_count);
     }
 };
@@ -534,6 +549,7 @@ static void register_profile_benchmarks(LazyProfileFixtures& fixtures)
         if (!t_tracking)
         {
             state.counters["largest_alloc_bytes"] = static_cast<double>(profile.boxed_context_largest_alloc);
+            state.counters["allocated_bytes_per_iter"] = static_cast<double>(profile.boxed_context_bytes_per_iter);
         }
     };
     benchmark::RegisterBenchmark("BM_BoxedContextFilterChain_Timing", evaluate_boxed_context);
@@ -544,6 +560,10 @@ static void register_profile_benchmarks(LazyProfileFixtures& fixtures)
         {
             auto result = profile.function_entries_engine.evaluate(profile.function_entries_input);
             benchmark::DoNotOptimize(result);
+        }
+        if (!t_tracking)
+        {
+            state.counters["allocated_bytes_per_iter"] = static_cast<double>(profile.function_entries_bytes_per_iter);
         }
     });
     benchmark::RegisterBenchmark("BM_LargeExpressionTokenize_Allocs", [&fixtures](benchmark::State& state) {
@@ -557,6 +577,7 @@ static void register_profile_benchmarks(LazyProfileFixtures& fixtures)
         if (!t_tracking)
         {
             state.counters["largest_alloc_bytes"] = static_cast<double>(profile.large_tokenize_largest_alloc);
+            state.counters["allocated_bytes_per_iter"] = static_cast<double>(profile.large_tokenize_bytes_per_iter);
             state.counters["chars_per_token"] = profile.large_expression_chars_per_token;
         }
     });

@@ -324,6 +324,13 @@ BOOST_AUTO_TEST_CASE(test_filter_applies_after_standalone_function_call)
     BOOST_CHECK_EQUAL(evaluate_text("sort([3, 1, 2], function(x, y) x < y)[1]", json::object()), 1);
 }
 
+BOOST_AUTO_TEST_CASE(test_lambda_call_with_escaped_backslash)
+{
+    const std::string expression = R"feel(sort([2, 1], function(x, y) x < y and string length("\\") = 1))feel";
+    BOOST_CHECK(evaluate_text(expression, json::object()) == json::array({1, 2}));
+    BOOST_CHECK_EQUAL(evaluate_text(expression + "[1]", json::object()), 1);
+}
+
 BOOST_AUTO_TEST_CASE(test_filter_items_missing_a_field_are_not_selected)
 {
     const json input = {

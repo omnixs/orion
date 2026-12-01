@@ -27,6 +27,7 @@
 #include <cctype>
 #include <regex>
 #include <limits>
+#include <new>
 #include <iomanip>
 #include <iostream>
 #include <optional>
@@ -74,6 +75,17 @@ namespace orion::bre::feel {
         return true;
     }
 
+    bool is_unescaped_quote(std::string_view text, size_t position)
+    {
+        if (text[position] != '"') return false;
+        size_t backslashes = 0;
+        while (position > backslashes && text[position - backslashes - 1] == '\\')
+        {
+            ++backslashes;
+        }
+        return backslashes % 2 == 0;
+    }
+
     std::vector<std::string> split_top_level_arguments(std::string_view args)
     {
         std::vector<std::string> out;
@@ -87,7 +99,7 @@ namespace orion::bre::feel {
         {
             char c = args[i];
 
-            if (c == '"' && (i == 0 || args[i - 1] != '\\'))
+            if (is_unescaped_quote(args, i))
             {
                 in_string = !in_string;
                 current.push_back(c);
@@ -134,7 +146,7 @@ namespace orion::bre::feel {
         {
             char c = text[i];
 
-            if (c == '"' && (i == 0 || text[i - 1] != '\\'))
+            if (is_unescaped_quote(text, i))
             {
                 in_string = !in_string;
                 continue;
@@ -169,7 +181,7 @@ namespace orion::bre::feel {
         for (size_t i = open; i < text.size(); ++i)
         {
             const char c = text[i];
-            if (c == '"' && (i == 0 || text[i - 1] != '\\'))
+            if (is_unescaped_quote(text, i))
             {
                 in_string = !in_string;
             }
@@ -288,6 +300,10 @@ namespace orion::bre::feel {
                     return false;
                 }
                 return pred.get<bool>();
+            }
+            catch (const std::bad_alloc&)
+            {
+                throw;
             }
             catch (const std::exception&)
             {
@@ -409,6 +425,10 @@ namespace orion::bre::feel {
         {
             const auto selector_tokens = selector_lexer.tokenize(selector_expr);
             selector_ast = selector_parser.parse(selector_tokens);
+        }
+        catch (const std::bad_alloc&)
+        {
+            throw;
         }
         catch (const std::exception&)
         {
@@ -586,6 +606,10 @@ namespace orion::bre::feel {
 
             return ast->evaluate(input, eval_ctx);
         }
+        catch (const std::bad_alloc&)
+        {
+            throw;
+        }
         catch (const std::exception& e)
         {
             throw std::runtime_error(std::string("FEEL expression evaluation failed: ").append(expression) + " - " + e.what());
@@ -622,6 +646,10 @@ namespace orion::bre::feel {
             }
             Parser parser;
             return parser.parse(tokens);
+        }
+        catch (const std::bad_alloc&)
+        {
+            throw;
         }
         catch (const std::exception&)
         {
