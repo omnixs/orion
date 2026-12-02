@@ -86,6 +86,22 @@ namespace orion::bre::feel {
         return backslashes % 2 == 0;
     }
 
+    std::optional<size_t> comment_end(std::string_view text, size_t position)
+    {
+        if (position + 1 >= text.size() || text[position] != '/') return std::nullopt;
+        if (text[position + 1] == '/')
+        {
+            const auto end = text.find('\n', position + 2);
+            return end == std::string_view::npos ? text.size() : end + 1;
+        }
+        if (text[position + 1] == '*')
+        {
+            const auto end = text.find("*/", position + 2);
+            return end == std::string_view::npos ? text.size() : end + 2;
+        }
+        return std::nullopt;
+    }
+
     std::vector<std::string> split_top_level_arguments(std::string_view args)
     {
         std::vector<std::string> out;
@@ -98,6 +114,16 @@ namespace orion::bre::feel {
         for (size_t i = 0; i < args.size(); ++i)
         {
             char c = args[i];
+
+            if (!in_string)
+            {
+                if (const auto end = comment_end(args, i))
+                {
+                    current.append(args.substr(i, *end - i));
+                    i = *end - 1;
+                    continue;
+                }
+            }
 
             if (is_unescaped_quote(args, i))
             {
@@ -146,6 +172,15 @@ namespace orion::bre::feel {
         {
             char c = text[i];
 
+            if (!in_string)
+            {
+                if (const auto end = comment_end(text, i))
+                {
+                    i = *end - 1;
+                    continue;
+                }
+            }
+
             if (is_unescaped_quote(text, i))
             {
                 in_string = !in_string;
@@ -181,6 +216,14 @@ namespace orion::bre::feel {
         for (size_t i = open; i < text.size(); ++i)
         {
             const char c = text[i];
+            if (!in_string)
+            {
+                if (const auto end = comment_end(text, i))
+                {
+                    i = *end - 1;
+                    continue;
+                }
+            }
             if (is_unescaped_quote(text, i))
             {
                 in_string = !in_string;

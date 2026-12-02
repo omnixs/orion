@@ -355,6 +355,11 @@ if(ORION_BUILD_TESTS)
   target_include_directories(tst_orion PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
   set_property(TARGET tst_orion PROPERTY VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
   add_test(NAME orion_tests COMMAND tst_orion WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+  add_executable(test_variable_allocation_failure tst/bre/test_variable_allocation_failure.cpp)
+  target_link_libraries(test_variable_allocation_failure PRIVATE orion_lib)
+  target_compile_options(test_variable_allocation_failure PRIVATE
+    $<$<CXX_COMPILER_ID:GNU>:-Wno-mismatched-new-delete>)
+  add_test(NAME variable_allocation_failure COMMAND test_variable_allocation_failure)
   
   # Ensure test sources appear under tst/bre (only include existing files)
   source_group(TREE ${CMAKE_SOURCE_DIR} FILES

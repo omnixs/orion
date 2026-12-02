@@ -336,9 +336,10 @@ namespace orion::bre
             {
                 return *value;
             }
-            std::ostringstream oss;
-            oss << "Undefined variable: '" << name << "'";
-            throw std::runtime_error(oss.str());
+            std::string message("Undefined variable: '");
+            message.append(name);
+            message.push_back('\'');
+            throw std::runtime_error(message);
         }
 
         // A bare name, or a path rooted at one, that is not defined in scope can only mean an item field.

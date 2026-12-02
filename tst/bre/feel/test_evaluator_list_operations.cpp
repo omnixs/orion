@@ -331,6 +331,15 @@ BOOST_AUTO_TEST_CASE(test_lambda_call_with_escaped_backslash)
     BOOST_CHECK_EQUAL(evaluate_text(expression + "[1]", json::object()), 1);
 }
 
+BOOST_AUTO_TEST_CASE(test_lambda_call_with_comments_containing_delimiters)
+{
+    const std::string sorted = "sort([2, 1], function(x, y) x < y /* ), [ */)";
+    BOOST_CHECK(evaluate_text(sorted, json::object()) == json::array({1, 2}));
+    BOOST_CHECK_EQUAL(evaluate_text(sorted + "[1]", json::object()), 1);
+    BOOST_CHECK(evaluate_text("sort([2, 1], function(x, y) x < y // )\n)", json::object()) == json::array({1, 2}));
+    BOOST_CHECK(evaluate_text("list replace([1, 2], function(x, y) x = 1 /* , ) */, 9)", json::object()) == json::array({9, 2}));
+}
+
 BOOST_AUTO_TEST_CASE(test_filter_items_missing_a_field_are_not_selected)
 {
     const json input = {

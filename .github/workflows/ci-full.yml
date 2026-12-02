@@ -158,6 +158,9 @@ jobs:
       env:
         ORION_TCK_RUN_ALL: 1
     
+    - name: Run Allocation Failure Regression
+      run: ctest --test-dir build -C Release -R '^variable_allocation_failure$' --output-on-failure
+
     - name: Detect version and baseline (Linux)
       if: runner.os == 'Linux'
       id: baseline-linux
