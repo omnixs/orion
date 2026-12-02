@@ -102,6 +102,25 @@ namespace orion::bre::feel {
         return std::nullopt;
     }
 
+    [[nodiscard]] bool only_trailing_trivia(std::string_view text, size_t position)
+    {
+        while (position < text.size())
+        {
+            if (std::isspace(static_cast<unsigned char>(text[position])))
+            {
+                ++position;
+                continue;
+            }
+            if (const auto end = comment_end(text, position))
+            {
+                position = *end;
+                continue;
+            }
+            return false;
+        }
+        return true;
+    }
+
     std::vector<std::string> split_top_level_arguments(std::string_view args)
     {
         std::vector<std::string> out;
@@ -245,7 +264,7 @@ namespace orion::bre::feel {
     {
         if (lparen == std::string_view::npos) return std::nullopt;
         const auto rparen = find_closing_paren(expr, lparen);
-        if (!rparen.has_value() || *rparen != expr.size() - 1) return std::nullopt;
+        if (!rparen.has_value() || !only_trailing_trivia(expr, *rparen + 1)) return std::nullopt;
         return rparen;
     }
 

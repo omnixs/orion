@@ -331,6 +331,14 @@ BOOST_AUTO_TEST_CASE(test_lambda_call_with_escaped_backslash)
     BOOST_CHECK_EQUAL(evaluate_text(expression + "[1]", json::object()), 1);
 }
 
+BOOST_AUTO_TEST_CASE(test_lambda_call_allows_trailing_feel_comments)
+{
+    BOOST_CHECK(evaluate_text("sort([2, 1], function(x, y) x < y) // trailing comment", json::object()) ==
+                json::array({1, 2}));
+    BOOST_CHECK(evaluate_text("sort([2, 1], function(x, y) x < y) /* trailing comment */", json::object()) ==
+                json::array({1, 2}));
+}
+
 BOOST_AUTO_TEST_CASE(test_lambda_call_with_comments_containing_delimiters)
 {
     const std::string sorted = "sort([2, 1], function(x, y) x < y /* ), [ */)";
