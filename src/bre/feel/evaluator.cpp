@@ -23,6 +23,7 @@
 #include <orion/bre/feel/parser.hpp>
 #include "orion/bre/ast_node.hpp"
 #include "util_internal.hpp"
+#include <array>
 #include <algorithm>
 #include <cctype>
 #include <regex>
@@ -33,6 +34,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 // Feature flag: Enable AST-based FEEL evaluation
 namespace orion::bre::feel {
@@ -75,7 +77,7 @@ namespace orion::bre::feel {
         return true;
     }
 
-    bool is_unescaped_quote(std::string_view text, size_t position)
+    [[nodiscard]] bool is_unescaped_quote(std::string_view text, size_t position)
     {
         if (text[position] != '"') return false;
         size_t backslashes = 0;
@@ -86,7 +88,7 @@ namespace orion::bre::feel {
         return backslashes % 2 == 0;
     }
 
-    std::optional<size_t> comment_end(std::string_view text, size_t position)
+    [[nodiscard]] std::optional<size_t> comment_end(std::string_view text, size_t position)
     {
         if (position + 1 >= text.size() || text[position] != '/') return std::nullopt;
         if (text[position + 1] == '/')
@@ -119,6 +121,33 @@ namespace orion::bre::feel {
             return false;
         }
         return true;
+    }
+
+    [[nodiscard]] std::optional<size_t> last_significant_position(std::string_view text)
+    {
+        std::optional<size_t> last;
+        bool in_string = false;
+        for (size_t position = 0; position < text.size(); ++position)
+        {
+            if (!in_string)
+            {
+                if (const auto end = comment_end(text, position))
+                {
+                    position = *end - 1;
+                    continue;
+                }
+            }
+            if (is_unescaped_quote(text, position))
+            {
+                in_string = !in_string;
+            }
+            else if (!in_string && std::isspace(static_cast<unsigned char>(text[position])))
+            {
+                continue;
+            }
+            last = position;
+        }
+        return last;
     }
 
     std::vector<std::string> split_top_level_arguments(std::string_view args)
@@ -179,62 +208,146 @@ namespace orion::bre::feel {
         return out;
     }
 
-    std::optional<size_t> find_last_top_level_char(std::string_view text, char target)
+    struct DelimiterFrame
     {
-        int paren = 0;
-        int bracket = 0;
-        int brace = 0;
-        bool in_string = false;
-        std::optional<size_t> last_pos;
+        char opening;
+        size_t position;
+        bool is_range = false;
+    };
 
-        for (size_t i = 0; i < text.size(); ++i)
+    class DelimiterStack
+    {
+    public:
+        [[nodiscard]] bool empty() const noexcept { return size_ == 0 && overflow_.empty(); }
+
+        DelimiterFrame& back() noexcept
         {
-            char c = text[i];
+            return overflow_.empty() ? frames_[size_ - 1] : overflow_.back();
+        }
 
+        void push(DelimiterFrame frame)
+        {
+            if (overflow_.empty() && size_ < frames_.size())
+            {
+                frames_[size_++] = frame;
+            }
+            else
+            {
+                overflow_.push_back(frame);
+            }
+        }
+
+        void pop() noexcept
+        {
+            if (overflow_.empty())
+            {
+                --size_;
+            }
+            else
+            {
+                overflow_.pop_back();
+            }
+        }
+
+    private:
+        std::array<DelimiterFrame, 32> frames_{};
+        size_t size_ = 0;
+        std::vector<DelimiterFrame> overflow_;
+    };
+
+    void consume_delimiter(std::string_view text, size_t position,
+                           DelimiterStack& delimiters,
+                           size_t target_open, bool& target_closed)
+    {
+        const char current = text[position];
+        if (current == '.' && position + 1 < text.size() && text[position + 1] == '.')
+        {
+            if (!delimiters.empty()) delimiters.back().is_range = true;
+            return;
+        }
+        if (current == '[' && !trim_view(text.substr(0, position)).ends_with("..") &&
+            !delimiters.empty() && delimiters.back().is_range &&
+            (delimiters.back().opening == '[' || delimiters.back().opening == '(' ||
+             delimiters.back().opening == ']'))
+        {
+            delimiters.pop();
+            return;
+        }
+        if (current == '(' || current == '[' || current == '{')
+        {
+            delimiters.push({current, position});
+            return;
+        }
+        if (current == ')' && !delimiters.empty() &&
+            (delimiters.back().opening == '[' || delimiters.back().opening == ']') &&
+            delimiters.back().is_range)
+        {
+            delimiters.pop();
+            return;
+        }
+        if (current == ')' && !delimiters.empty() && delimiters.back().opening == '(')
+        {
+            target_closed = delimiters.back().position == target_open;
+            delimiters.pop();
+            return;
+        }
+        if (current == ']')
+        {
+            if (!delimiters.empty() &&
+                ((delimiters.back().opening == '[') ||
+                 (delimiters.back().opening == '(' && delimiters.back().is_range) ||
+                 (delimiters.back().opening == ']' && delimiters.back().is_range)))
+            {
+                delimiters.pop();
+            }
+            else
+            {
+                delimiters.push({']', position});
+            }
+            return;
+        }
+        if (current == '}' && !delimiters.empty() && delimiters.back().opening == '{')
+        {
+            delimiters.pop();
+        }
+    }
+
+    [[nodiscard]] std::optional<size_t> find_last_top_level_char(std::string_view text, char target)
+    {
+        DelimiterStack delimiters;
+        bool in_string = false;
+        std::optional<size_t> last_position;
+        for (size_t position = 0; position < text.size(); ++position)
+        {
             if (!in_string)
             {
-                if (const auto end = comment_end(text, i))
+                if (const auto end = comment_end(text, position))
                 {
-                    i = *end - 1;
+                    position = *end - 1;
                     continue;
                 }
             }
-
-            if (is_unescaped_quote(text, i))
+            if (is_unescaped_quote(text, position))
             {
                 in_string = !in_string;
-                continue;
             }
-
-            if (in_string)
+            else if (!in_string)
             {
-                continue;
+                if (text[position] == target && delimiters.empty()) last_position = position;
+                bool target_closed = false;
+                consume_delimiter(text, position, delimiters, std::string_view::npos, target_closed);
             }
-
-            if (c == target && paren == 0 && bracket == 0 && brace == 0)
-            {
-                last_pos = i;
-            }
-
-            if (c == '(') ++paren;
-            else if (c == ')') --paren;
-            else if (c == '[') ++bracket;
-            else if (c == ']') --bracket;
-            else if (c == '{') ++brace;
-            else if (c == '}') --brace;
         }
-
-        return last_pos;
+        return last_position;
     }
 
-    // Position of the ')' closing the '(' at @p open, skipping string literals.
+    // Position of the ')' closing the call at @p open, skipping strings, comments and FEEL ranges.
     [[nodiscard]] std::optional<size_t> find_closing_paren(std::string_view text, size_t open)
     {
-        int depth = 0;
+        DelimiterStack delimiters;
         bool in_string = false;
         for (size_t i = open; i < text.size(); ++i)
         {
-            const char c = text[i];
             if (!in_string)
             {
                 if (const auto end = comment_end(text, i))
@@ -247,13 +360,11 @@ namespace orion::bre::feel {
             {
                 in_string = !in_string;
             }
-            else if (!in_string && c == '(')
+            else if (!in_string)
             {
-                ++depth;
-            }
-            else if (!in_string && c == ')' && --depth == 0)
-            {
-                return i;
+                bool target_closed = false;
+                consume_delimiter(text, i, delimiters, open, target_closed);
+                if (target_closed) return i;
             }
         }
         return std::nullopt;
@@ -441,11 +552,12 @@ namespace orion::bre::feel {
         }
 
         // Filter: <listExpr>[<predicate>]
-        size_t rbracket = expr.rfind(']');
-        if (rbracket == std::string::npos || rbracket != expr.size() - 1)
+        const auto last_significant = last_significant_position(expr);
+        if (!last_significant || expr[*last_significant] != ']')
         {
             return std::nullopt;
         }
+        const size_t rbracket = *last_significant;
 
         auto lbracket_opt = find_last_top_level_char(expr, '[');
         if (!lbracket_opt.has_value())
@@ -471,12 +583,6 @@ namespace orion::bre::feel {
         {
             return json(nullptr);
         }
-        // DMN: singleton coercion - non-list value treated as [value]
-        if (!base_val.is_array())
-        {
-            base_val = json::array({base_val});
-        }
-
         // Parse the selector once and reuse the AST for every element. Calling
         // Evaluator::evaluate per item re-ran the lexer, the parser and the
         // string pre-passes for each element of the list.

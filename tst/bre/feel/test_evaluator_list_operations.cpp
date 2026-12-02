@@ -11,6 +11,7 @@
 #include <orion/bre/feel/regex_cache.hpp>
 #include <nlohmann/json.hpp>
 #include "test_helpers.hpp"
+#include <stdexcept>
 
 using json = nlohmann::json;
 using namespace orion::bre;
@@ -315,6 +316,42 @@ BOOST_AUTO_TEST_CASE(test_filter_index_beyond_int_range_is_null)
     }
 }
 
+BOOST_AUTO_TEST_CASE(test_filter_fractional_indexes_are_not_truncated)
+{
+    const json input = {{"xs", {10, 20, 30}}};
+
+    for (const auto& evaluate : {evaluate_text, evaluate_ast})
+    {
+        BOOST_CHECK(evaluate("xs[1.9]", input).is_null());
+        BOOST_CHECK(evaluate("xs[-1.9]", input).is_null());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_filter_scalar_index_and_predicate_semantics)
+{
+    const json input = {{"x", 42}};
+
+    for (const auto& evaluate : {evaluate_text, evaluate_ast})
+    {
+        BOOST_CHECK_EQUAL(evaluate("x[1]", input), 42);
+        BOOST_CHECK(evaluate("x[-1]", input).is_null());
+        BOOST_CHECK(evaluate("x[2]", input).is_null());
+        BOOST_CHECK_EQUAL(evaluate("[x][-1]", input), 42);
+        BOOST_CHECK(evaluate("x[item > 1]", input) == json::array({42}));
+        BOOST_CHECK(evaluate("x[item < 1]", input) == json::array());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_filter_does_not_hide_unknown_function_errors)
+{
+    const json input = {{"xs", {1, 2}}};
+
+    for (const auto& evaluate : {evaluate_text, evaluate_ast})
+    {
+        BOOST_CHECK_THROW(evaluate("xs[unknownFunction()]", input), std::runtime_error);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(test_filter_applies_after_standalone_function_call)
 {
     const std::string replaced = "list replace([1, 2], function(x, y) x = 1, 9)[keep]";
@@ -322,6 +359,16 @@ BOOST_AUTO_TEST_CASE(test_filter_applies_after_standalone_function_call)
     BOOST_CHECK(evaluate_text(replaced, {{"keep", true}}) == json::array({9, 2}));
     BOOST_CHECK_EQUAL(evaluate_text("list replace([1, 2], function(x, y) x = 1, 9)[2]", json::object()), 2);
     BOOST_CHECK_EQUAL(evaluate_text("sort([3, 1, 2], function(x, y) x < y)[1]", json::object()), 1);
+}
+
+BOOST_AUTO_TEST_CASE(test_sort_lambda_call_boundary_preserves_half_open_ranges)
+{
+    BOOST_CHECK(evaluate_text(
+        "sort([2, 1], function(x, y) x < y and x in [0..10))", json::object()) == json::array({1, 2}));
+    BOOST_CHECK_EQUAL(evaluate_text(
+        "sort([2, 1], function(x, y) x < y and x in [0..10))[1]", json::object()), 1);
+    BOOST_CHECK(evaluate_text(
+        "sort([2, 1], function(x, y) x < y and x in (0..10])", json::object()) == json::array({1, 2}));
 }
 
 BOOST_AUTO_TEST_CASE(test_lambda_call_with_escaped_backslash)
@@ -337,6 +384,14 @@ BOOST_AUTO_TEST_CASE(test_lambda_call_allows_trailing_feel_comments)
                 json::array({1, 2}));
     BOOST_CHECK(evaluate_text("sort([2, 1], function(x, y) x < y) /* trailing comment */", json::object()) ==
                 json::array({1, 2}));
+}
+
+BOOST_AUTO_TEST_CASE(test_filter_after_lambda_call_allows_trailing_comments)
+{
+    BOOST_CHECK_EQUAL(evaluate_text(
+        "sort([2, 1], function(x, y) x < y)[1] /* trailing comment */", json::object()), 1);
+    BOOST_CHECK_EQUAL(evaluate_text(
+        "list replace([1, 2], function(x, y) x = 1, 9)[2] // trailing comment", json::object()), 2);
 }
 
 BOOST_AUTO_TEST_CASE(test_lambda_call_with_comments_containing_delimiters)

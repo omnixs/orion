@@ -330,6 +330,12 @@ namespace orion::bre
             return nullptr;
         }
 
+        class UndefinedVariableError final : public std::runtime_error
+        {
+        public:
+            using std::runtime_error::runtime_error;
+        };
+
         json resolveVariable(std::string_view name, const json& context)
         {
             if (const json* value = find_variable(name, context))
@@ -339,7 +345,7 @@ namespace orion::bre
             std::string message("Undefined variable: '");
             message.append(name);
             message.push_back('\'');
-            throw std::runtime_error(message);
+            throw UndefinedVariableError(message);
         }
 
         // A bare name, or a path rooted at one, that is not defined in scope can only mean an item field.
@@ -366,7 +372,7 @@ namespace orion::bre
                 json value = selector.evaluate(input, eval_ctx);
                 if (value.is_number()) return value;
             }
-            catch (const std::runtime_error&)
+            catch (const UndefinedVariableError&)
             {
                 // Refers to item fields; the selector is evaluated per item instead
             }
@@ -380,6 +386,10 @@ namespace orion::bre
         // Positions are 1-based from the start or negative from the end; checked before narrowing.
         [[nodiscard]] json select_by_index(const json& list, double position)
         {
+            if (!std::isfinite(position) || std::trunc(position) != position)
+            {
+                return nullptr;
+            }
             const double index = std::trunc(position);
             const auto size = static_cast<double>(list.size());
             if (index >= 1.0 && index <= size) return list[static_cast<std::size_t>(index) - 1];
@@ -426,7 +436,7 @@ namespace orion::bre
                 {
                     matched = predicate.evaluate(local_ctx, eval_ctx);
                 }
-                catch (const std::runtime_error&)
+                catch (const UndefinedVariableError&)
                 {
                     // A predicate that cannot be evaluated for this item (e.g. missing field) is not true
                     continue;
@@ -497,7 +507,18 @@ namespace orion::bre
     {
         if (const auto position = try_evaluate_index(selector, input, eval_ctx))
         {
-            return select_by_index(list, position->get<double>());
+            if (list.is_array())
+            {
+                return select_by_index(list, position->get<double>());
+            }
+            // DMN 1.5 Table 68 allows numeric selection of a scalar only at index 1.
+            const double index = position->get<double>();
+            return std::isfinite(index) && index == 1.0 ? list : json(nullptr);
+        }
+        if (!list.is_array())
+        {
+            const json singleton = json::array({list});
+            return filter_by_predicate(singleton, selector, input, eval_ctx);
         }
         return filter_by_predicate(list, selector, input, eval_ctx);
     }
@@ -1840,11 +1861,6 @@ namespace orion::bre
                 auto list_val = children[0]->evaluate(input, eval_ctx);
                 
                 if (list_val.is_null()) return nullptr;
-                // DMN: singleton coercion - non-list value treated as [value]
-                if (!list_val.is_array())
-                {
-                    list_val = json::array({list_val});
-                }
                 return apply_list_selector(list_val, *children[1], input, eval_ctx);
             }
             case ASTNodeType::RANGE:

@@ -32,6 +32,114 @@ void* operator new(std::size_t size)
 void operator delete(void* allocation) noexcept { std::free(allocation); }
 void operator delete(void* allocation, std::size_t) noexcept { std::free(allocation); }
 
+namespace
+{
+struct VariableEvaluationResult
+{
+    bool failure_injected;
+    bool bad_alloc_propagated;
+    bool expected_error;
+};
+
+VariableEvaluationResult evaluate_variable_at_allocation_offset(
+    int offset, const orion::bre::ASTNode& variable, const nlohmann::json& input,
+    const orion::bre::EvaluationContext& context, const std::string& expected_message)
+{
+    bool propagated = false;
+    bool expected_error = false;
+    failure_injected = false;
+    allocations_before_failure = offset;
+    try
+    {
+        static_cast<void>(variable.evaluate(input, context));
+    }
+    catch (const std::bad_alloc&)
+    {
+        propagated = true;
+    }
+    catch (const std::runtime_error& error)
+    {
+        expected_error = error.what() == expected_message;
+    }
+    catch (const std::exception&)
+    {
+    }
+    allocations_before_failure = -1;
+    return {failure_injected, propagated, expected_error};
+}
+
+bool verify_missing_variable_allocation_sweep(
+    const orion::bre::ASTNode& variable, const nlohmann::json& input,
+    const orion::bre::EvaluationContext& context, const std::string& expected_message)
+{
+    for (int offset = 0; offset < 100; ++offset)
+    {
+        const auto result = evaluate_variable_at_allocation_offset(offset, variable, input, context, expected_message);
+        if (!result.failure_injected)
+        {
+            if (!result.expected_error)
+            {
+                std::fputs("Unexpected missing-variable diagnostic\n", stderr);
+                return false;
+            }
+            return true;
+        }
+        if (!result.bad_alloc_propagated)
+        {
+            std::fprintf(stderr, "Missing-variable allocation failure swallowed at offset %d\n", offset);
+            return false;
+        }
+    }
+    std::fputs("Allocation sweep did not complete\n", stderr);
+    return false;
+}
+
+orion::bre::ASTNode make_filter_predicate(const std::string& bkm_name)
+{
+    orion::bre::ASTNode predicate(orion::bre::ASTNodeType::BINARY_OP, "=");
+    predicate.children.push_back(
+        std::make_unique<orion::bre::ASTNode>(orion::bre::ASTNodeType::FUNCTION_CALL, bkm_name));
+    predicate.children.push_back(
+        std::make_unique<orion::bre::ASTNode>(orion::bre::ASTNodeType::LITERAL_NUMBER, "true"));
+    return predicate;
+}
+
+bool verify_filter_allocation_failure(orion::bre::feel::RegexCache& cache, const nlohmann::json& input)
+{
+    orion::bre::BusinessKnowledgeModel bkm;
+    bkm.name = "predicate";
+    bkm.expression_text = std::string(256, 'x');
+    bkm.expression_ast = std::make_unique<orion::bre::ASTNode>(orion::bre::ASTNodeType::VARIABLE, bkm.expression_text);
+    const std::map<std::string, const orion::bre::BusinessKnowledgeModel*, std::less<>> bkms{{bkm.name, &bkm}};
+    orion::bre::EvaluationContext context(cache);
+    context.bkm_map = &bkms;
+    auto predicate = make_filter_predicate(bkm.name);
+    const nlohmann::json list = nlohmann::json::array({1, 2});
+
+    bool propagated = false;
+    failure_injected = false;
+    failure_size_threshold = 256;
+    try
+    {
+        static_cast<void>(orion::bre::apply_list_selector(list, predicate, input, context));
+    }
+    catch (const std::bad_alloc&)
+    {
+        propagated = true;
+    }
+    catch (const std::exception&)
+    {
+    }
+    failure_size_threshold = 0;
+    if (!failure_injected || !propagated)
+    {
+        std::fputs("BKM filter allocation failure did not propagate\n", stderr);
+        return false;
+    }
+    return true;
+}
+}
+
 int main()
 {
     orion::bre::feel::RegexCache cache;
@@ -40,82 +148,7 @@ int main()
     const orion::bre::ASTNode variable(orion::bre::ASTNodeType::VARIABLE, std::string(256, 'x'));
     const std::string expected_message = "Undefined variable: '" + variable.value + "'";
 
-    bool sweep_completed = false;
-    for (int offset = 0; offset < 100; ++offset)
-    {
-        bool propagated = false;
-        bool expected_error = false;
-        failure_injected = false;
-        allocations_before_failure = offset;
-        try
-        {
-            static_cast<void>(variable.evaluate(input, context));
-        }
-        catch (const std::bad_alloc&)
-        {
-            propagated = true;
-        }
-        catch (const std::runtime_error& error)
-        {
-            expected_error = error.what() == expected_message;
-        }
-        catch (const std::exception&)
-        {
-        }
-        allocations_before_failure = -1;
-        if (!failure_injected)
-        {
-            if (!expected_error)
-            {
-                std::fputs("Unexpected missing-variable diagnostic\n", stderr);
-                return 1;
-            }
-            sweep_completed = true;
-            break;
-        }
-        if (!propagated)
-        {
-            std::fprintf(stderr, "Missing-variable allocation failure swallowed at offset %d\n", offset);
-            return 1;
-        }
-    }
-    if (!sweep_completed)
-    {
-        std::fputs("Allocation sweep did not complete\n", stderr);
-        return 1;
-    }
-
-    orion::bre::BusinessKnowledgeModel bkm;
-    bkm.name = "predicate";
-    bkm.expression_text = variable.value;
-    bkm.expression_ast = std::make_unique<orion::bre::ASTNode>(orion::bre::ASTNodeType::VARIABLE, variable.value);
-    const std::map<std::string, const orion::bre::BusinessKnowledgeModel*, std::less<>> bkms{{bkm.name, &bkm}};
-    orion::bre::EvaluationContext filter_context(cache);
-    filter_context.bkm_map = &bkms;
-    orion::bre::ASTNode predicate(orion::bre::ASTNodeType::BINARY_OP, "=");
-    predicate.children.push_back(std::make_unique<orion::bre::ASTNode>(orion::bre::ASTNodeType::FUNCTION_CALL, bkm.name));
-    predicate.children.push_back(std::make_unique<orion::bre::ASTNode>(orion::bre::ASTNodeType::LITERAL_NUMBER, "true"));
-    const nlohmann::json list = nlohmann::json::array({1, 2});
-
-    bool filter_propagated = false;
-    failure_injected = false;
-    failure_size_threshold = 256;
-    try
-    {
-        static_cast<void>(orion::bre::apply_list_selector(list, predicate, input, filter_context));
-    }
-    catch (const std::bad_alloc&)
-    {
-        filter_propagated = true;
-    }
-    catch (const std::exception&)
-    {
-    }
-    failure_size_threshold = 0;
-    if (!failure_injected || !filter_propagated)
-    {
-        std::fputs("BKM filter allocation failure did not propagate\n", stderr);
-        return 1;
-    }
+    if (!verify_missing_variable_allocation_sweep(variable, input, context, expected_message)) return 1;
+    if (!verify_filter_allocation_failure(cache, input)) return 1;
     return 0;
 }
