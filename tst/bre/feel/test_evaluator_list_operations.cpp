@@ -9,8 +9,12 @@
 #include <orion/bre/feel/lexer.hpp>
 #include <orion/bre/feel/parser.hpp>
 #include <orion/bre/feel/regex_cache.hpp>
+#include <orion/bre/ast_node.hpp>
+#include <orion/bre/business_knowledge_model.hpp>
 #include <nlohmann/json.hpp>
 #include "test_helpers.hpp"
+#include <map>
+#include <memory>
 #include <stdexcept>
 
 using json = nlohmann::json;
@@ -448,6 +452,40 @@ BOOST_AUTO_TEST_CASE(test_sort_with_range_and_filter_inside_call_parentheses)
     const std::string sorted = "sort(for i in 1..3 return xs[i], function(a, b) a > b)";
     BOOST_CHECK(evaluate_text(sorted, input) == json::array({7, 6, 5}));
     BOOST_CHECK_EQUAL(evaluate_text(sorted + "[1]", input), 7);
+}
+
+BOOST_AUTO_TEST_CASE(test_request_data_cannot_make_undefined_names_null)
+{
+    // Name resolution is switched by the evaluation context, never by keys in the data scope.
+    const json marker_input = {{"orion.unresolved_name_is_null", true}, {"xs", {1, 2}}};
+    BOOST_CHECK_THROW(evaluate_ast("missing_name", marker_input), std::runtime_error);
+    BOOST_CHECK_THROW(evaluate_text("missing_name + 1", marker_input), std::runtime_error);
+    BOOST_CHECK_THROW(evaluate_ast("xs[1] + missing_name", marker_input), std::runtime_error);
+
+    // An item field of that name must not disturb null-binding for the following items.
+    const json items = {{"xs", {{{"orion.unresolved_name_is_null", 1}, {"a", 1}}, {{"a", 2}}, {{"a", 3}}}}};
+    for (const auto& evaluate : {evaluate_text, evaluate_ast})
+    {
+        BOOST_CHECK(evaluate("xs[b = null]", items) == items["xs"]);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_bkm_called_from_filter_predicate_keeps_undefined_names_strict)
+{
+    // Direct references to a missing item field are null in a predicate; a BKM body keeps its errors.
+    BusinessKnowledgeModel bkm;
+    bkm.name = "strict_bkm";
+    bkm.expression_text = "undefined_name";
+    bkm.expression_ast = std::make_unique<ASTNode>(ASTNodeType::VARIABLE, "undefined_name");
+    const std::map<std::string, const BusinessKnowledgeModel*, std::less<>> bkms{{bkm.name, &bkm}};
+    orion::bre::feel::RegexCache cache;
+    EvaluationContext context(cache);
+    context.bkm_map = &bkms;
+
+    const json input = {{"xs", {1, 2}}};
+    BOOST_CHECK_THROW(static_cast<void>(orion::bre::feel::Evaluator::evaluate("xs[strict_bkm() = 1]", input, context)),
+                      std::runtime_error);
+    BOOST_CHECK(orion::bre::feel::Evaluator::evaluate("xs[undefined_name = null]", input, context) == input["xs"]);
 }
 
 BOOST_AUTO_TEST_CASE(test_filter_repros_from_profile)

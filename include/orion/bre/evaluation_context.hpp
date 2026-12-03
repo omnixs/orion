@@ -45,6 +45,16 @@ namespace orion::bre
         const std::map<std::string, const BusinessKnowledgeModel*, std::less<>>* bkm_map = nullptr;
 
         /**
+         * @brief Evaluate names that resolve nowhere in scope to null instead of throwing
+         *
+         * Set on a per-call copy by list filters while a predicate runs, so a name that is missing on a
+         * sparse item is null (FEEL name resolution) and costs no exception. It is deliberately not part
+         * of the data scope: request data cannot toggle it. A BKM body evaluates with a fresh context,
+         * so its undefined names stay errors even when it is called from a filter predicate.
+         */
+        bool unresolved_names_are_null = false;
+
+        /**
          * @brief Construct evaluation context with required resources
          * @param cache Reference to engine's regex cache (must outlive this context)
          */

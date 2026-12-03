@@ -13,10 +13,12 @@ namespace
 thread_local constinit int allocations_before_failure = -1;
 thread_local constinit std::size_t failure_size_threshold = 0;
 thread_local constinit bool failure_injected = false;
+thread_local constinit std::size_t allocated_bytes = 0;
 }
 
 void* operator new(std::size_t size)
 {
+    allocated_bytes += size;
     if (allocations_before_failure == 0 || (failure_size_threshold != 0 && size >= failure_size_threshold))
     {
         allocations_before_failure = -1;
@@ -138,6 +140,36 @@ bool verify_filter_allocation_failure(orion::bre::feel::RegexCache& cache, const
     }
     return true;
 }
+// An index selector must not copy the scope, also while an enclosing filter predicate is running
+// (unresolved_names_are_null is set then). A scope copy would allocate at least the payload size.
+bool verify_index_selector_does_not_copy_scope(orion::bre::feel::RegexCache& cache)
+{
+    constexpr std::size_t payload_entries = 2000;
+    constexpr std::size_t payload_entry_size = 64;
+    constexpr std::size_t allocation_budget = 4096;
+
+    nlohmann::json scope = nlohmann::json::object();
+    scope["payload"] = nlohmann::json::array();
+    for (std::size_t i = 0; i < payload_entries; ++i)
+    {
+        scope["payload"].push_back(std::string(payload_entry_size, 'p'));
+    }
+    const nlohmann::json list = nlohmann::json::array({10, 20});
+    const orion::bre::ASTNode selector(orion::bre::ASTNodeType::LITERAL_NUMBER, "2");
+    orion::bre::EvaluationContext context(cache);
+    context.unresolved_names_are_null = true;
+
+    allocated_bytes = 0;
+    const nlohmann::json result = orion::bre::apply_list_selector(list, selector, scope, context);
+    const std::size_t bytes = allocated_bytes;
+    if (result != 20 || bytes > allocation_budget)
+    {
+        std::fprintf(stderr, "Index selector copied the scope: result %s, %zu bytes allocated\n",
+                     result.dump().c_str(), bytes);
+        return false;
+    }
+    return true;
+}
 }
 
 int main()
@@ -150,5 +182,6 @@ int main()
 
     if (!verify_missing_variable_allocation_sweep(variable, input, context, expected_message)) return 1;
     if (!verify_filter_allocation_failure(cache, input)) return 1;
+    if (!verify_index_selector_does_not_copy_scope(cache)) return 1;
     return 0;
 }

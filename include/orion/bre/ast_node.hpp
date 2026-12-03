@@ -73,7 +73,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <string>
-#include <string_view>
 #include <vector>
 #include <memory>
 #include <nlohmann/json.hpp>
@@ -314,15 +313,6 @@ namespace orion::bre
          */
         [[nodiscard]] json evaluate(const json& input, const EvaluationContext& eval_ctx) const;
     };
-
-    /**
-     * @brief Scope key set by list filters while a predicate runs
-     *
-     * While present, a name that resolves nowhere in the item scope evaluates to null instead of
-     * throwing (FEEL name resolution), so sparse items cost no exception. Scopes handed to code that
-     * does not run in the item scope, such as BKM bodies, must remove it.
-     */
-    inline constexpr std::string_view FILTER_SCOPE_NULL_KEY = "orion.unresolved_name_is_null";
 
     /**
      * @brief Check whether an expression is boolean by construction (comparison, logic, test)

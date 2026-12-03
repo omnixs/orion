@@ -341,13 +341,13 @@ namespace orion::bre
         constexpr auto BOOLEAN_BINARY_OPERATORS = std::to_array<std::string_view>(
             {"<", ">", "<=", ">=", "=", "==", "!=", "and", "or", "in"});
 
-        json resolveVariable(std::string_view name, const json& context)
+        json resolveVariable(std::string_view name, const json& context, bool unresolved_is_null)
         {
             if (const json* value = find_variable(name, context))
             {
                 return *value;
             }
-            if (context.contains(FILTER_SCOPE_NULL_KEY))
+            if (unresolved_is_null)
             {
                 return nullptr;
             }
@@ -369,17 +369,17 @@ namespace orion::bre
         }
 
         // Outer-scope probe of a selector: names that resolve nowhere must throw here (they may be item
-        // fields), so the null-binding marker of an enclosing filter is hidden from the probe.
+        // fields), so null-binding of an enclosing filter is switched off on a cheap context copy.
         [[nodiscard]] json evaluate_selector_probe(const ASTNode& selector, const json& input,
                                                    const EvaluationContext& eval_ctx)
         {
-            if (!input.contains(FILTER_SCOPE_NULL_KEY))
+            if (!eval_ctx.unresolved_names_are_null)
             {
                 return selector.evaluate(input, eval_ctx);
             }
-            json strict_scope = input;
-            strict_scope.erase(FILTER_SCOPE_NULL_KEY);
-            return selector.evaluate(strict_scope, eval_ctx);
+            EvaluationContext strict_ctx(eval_ctx);
+            strict_ctx.unresolved_names_are_null = false;
+            return selector.evaluate(input, strict_ctx);
         }
 
         // DMN 1.5 §10.3.2.5: a selector that evaluates to a number is an index, anything else a predicate.
@@ -457,7 +457,8 @@ namespace orion::bre
         {
             json result = json::array();
             json local_ctx = input.is_object() ? input : json::object();
-            local_ctx[FILTER_SCOPE_NULL_KEY] = true;
+            EvaluationContext item_ctx(eval_ctx); // per-call copy: names missing on an item are null
+            item_ctx.unresolved_names_are_null = true;
             InjectedKeys injected_keys;
 
             for (const auto& item : list)
@@ -468,7 +469,7 @@ namespace orion::bre
                 json matched;
                 try
                 {
-                    matched = predicate.evaluate(local_ctx, eval_ctx);
+                    matched = predicate.evaluate(local_ctx, item_ctx);
                 }
                 catch (const json::exception&)
                 {
@@ -621,7 +622,7 @@ namespace orion::bre
         
         case ASTNodeType::VARIABLE:
         {
-            return resolveVariable(value, input);
+            return resolveVariable(value, input, eval_ctx.unresolved_names_are_null);
         }           case ASTNodeType::UNARY_OP:
             {
                 if (children.size() != 1)
