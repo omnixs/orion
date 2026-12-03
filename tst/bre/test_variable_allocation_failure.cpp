@@ -1,5 +1,7 @@
 #include <orion/bre/ast_node.hpp>
 #include <orion/bre/business_knowledge_model.hpp>
+#include <orion/bre/feel/lexer.hpp>
+#include <orion/bre/feel/parser.hpp>
 #include <orion/bre/feel/regex_cache.hpp>
 #include <cstdio>
 #include <cstdlib>
@@ -140,32 +142,82 @@ bool verify_filter_allocation_failure(orion::bre::feel::RegexCache& cache, const
     }
     return true;
 }
-// An index selector must not copy the scope, also while an enclosing filter predicate is running
-// (unresolved_names_are_null is set then). A scope copy would allocate at least the payload size.
-bool verify_index_selector_does_not_copy_scope(orion::bre::feel::RegexCache& cache)
-{
-    constexpr std::size_t payload_entries = 2000;
-    constexpr std::size_t payload_entry_size = 64;
-    constexpr std::size_t allocation_budget = 4096;
 
+// Scope-copy guards. Absolute byte budgets depend on the STL and build type, so each guard compares
+// the allocations of a large scope against the same work on a tiny scope, or against the cost of one
+// deliberate copy of the large scope.
+template <typename Fn>
+std::size_t bytes_allocated_by(Fn&& fn)
+{
+    allocated_bytes = 0;
+    fn();
+    return allocated_bytes;
+}
+
+nlohmann::json make_scope_with_payload(std::size_t payload_entries)
+{
+    constexpr std::size_t payload_entry_size = 64; // longer than any small-string buffer
     nlohmann::json scope = nlohmann::json::object();
     scope["payload"] = nlohmann::json::array();
     for (std::size_t i = 0; i < payload_entries; ++i)
     {
         scope["payload"].push_back(std::string(payload_entry_size, 'p'));
     }
+    scope["outer"] = nlohmann::json::array();
+    for (int i = 0; i < 10; ++i)
+    {
+        scope["outer"].push_back({{"ys", nlohmann::json::array({5})}});
+    }
+    return scope;
+}
+
+// An index selector must not copy the scope, also while an enclosing filter predicate is running
+// (unresolved_names_are_null is set then).
+bool verify_index_selector_does_not_copy_scope(orion::bre::feel::RegexCache& cache)
+{
+    constexpr std::size_t tolerance = 512;
+    const nlohmann::json small_scope = make_scope_with_payload(1);
+    const nlohmann::json large_scope = make_scope_with_payload(2000);
     const nlohmann::json list = nlohmann::json::array({10, 20});
     const orion::bre::ASTNode selector(orion::bre::ASTNodeType::LITERAL_NUMBER, "2");
     orion::bre::EvaluationContext context(cache);
     context.unresolved_names_are_null = true;
 
-    allocated_bytes = 0;
-    const nlohmann::json result = orion::bre::apply_list_selector(list, selector, scope, context);
-    const std::size_t bytes = allocated_bytes;
-    if (result != 20 || bytes > allocation_budget)
+    nlohmann::json result;
+    const auto select = [&](const nlohmann::json& scope) {
+        result = orion::bre::apply_list_selector(list, selector, scope, context);
+    };
+    const std::size_t small_bytes = bytes_allocated_by([&] { select(small_scope); });
+    const std::size_t large_bytes = bytes_allocated_by([&] { select(large_scope); });
+    if (result != 20 || large_bytes > small_bytes + tolerance)
     {
-        std::fprintf(stderr, "Index selector copied the scope: result %s, %zu bytes allocated\n",
-                     result.dump().c_str(), bytes);
+        std::fprintf(stderr, "Index selector allocation depends on scope size: %zu bytes (small scope %zu)\n",
+                     large_bytes, small_bytes);
+        return false;
+    }
+    return true;
+}
+
+// The same through a real nested filter: `outer[ys[1] = 5]` evaluates an index selector inside the
+// predicate of every outer item. The outer filter copies the scope once by design (until the planned
+// scope overlay); a per-item scope copy would multiply that by the number of items.
+bool verify_nested_index_selector_does_not_copy_scope_per_item(orion::bre::feel::RegexCache& cache)
+{
+    const nlohmann::json scope = make_scope_with_payload(2000);
+    const std::string expression = "outer[ys[1] = 5]";
+    orion::bre::feel::Lexer lexer;
+    orion::bre::feel::Parser parser;
+    const auto ast = parser.parse(lexer.tokenize(expression));
+    const orion::bre::EvaluationContext context(cache);
+
+    const std::size_t one_copy_bytes = bytes_allocated_by([&] { const nlohmann::json copy = scope; });
+    nlohmann::json result;
+    const std::size_t filter_bytes = bytes_allocated_by([&] { result = ast->evaluate(scope, context); });
+    constexpr std::size_t allowed_copies = 3;
+    if (!result.is_array() || result.size() != scope["outer"].size() || filter_bytes > allowed_copies * one_copy_bytes)
+    {
+        std::fprintf(stderr, "Nested index selector copied the scope per item: %zu bytes (one copy %zu)\n",
+                     filter_bytes, one_copy_bytes);
         return false;
     }
     return true;
@@ -183,5 +235,6 @@ int main()
     if (!verify_missing_variable_allocation_sweep(variable, input, context, expected_message)) return 1;
     if (!verify_filter_allocation_failure(cache, input)) return 1;
     if (!verify_index_selector_does_not_copy_scope(cache)) return 1;
+    if (!verify_nested_index_selector_does_not_copy_scope_per_item(cache)) return 1;
     return 0;
 }

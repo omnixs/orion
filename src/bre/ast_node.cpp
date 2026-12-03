@@ -457,7 +457,7 @@ namespace orion::bre
         {
             json result = json::array();
             json local_ctx = input.is_object() ? input : json::object();
-            EvaluationContext item_ctx(eval_ctx); // per-call copy: names missing on an item are null
+            EvaluationContext item_ctx(eval_ctx); // per-call copy; Orion extension, see unresolved_names_are_null
             item_ctx.unresolved_names_are_null = true;
             InjectedKeys injected_keys;
 

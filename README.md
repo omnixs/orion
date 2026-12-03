@@ -74,9 +74,10 @@ Each release includes:
 - `format number(number, picture)` built-in (not in DMN 1.5); the picture follows XPath 3.1 `fn:format-number`
 - A decision table without a matching rule returns `null` (DMN 1.5 §10.3.2.10), except that RULE ORDER,
   OUTPUT ORDER and COLLECT return an empty list and COLLECT COUNT (C#) returns `0`
-- Inside a list filter predicate (`list[predicate]`), a name that resolves nowhere, such as a field missing on
-  an item, evaluates to `null` instead of raising an error, so a misspelled name yields no match (or a match for
-  `= null`) without a diagnostic. Business knowledge models called from the predicate keep strict name resolution
+- Orion extension: inside a list filter predicate (`list[predicate]`), a name that resolves nowhere, such as a
+  field missing on an item, evaluates to `null` instead of raising an error. DMN 1.5 Table 68 defines the item
+  scope of a filter but not this case. A misspelled name therefore yields no match (or a match for `= null`)
+  without a diagnostic. Business knowledge models called from the predicate keep strict name resolution
 
 **API Stability:**
 - Version 2.2.5: Optional `std::chrono` (`ORION_ENABLE_TZDB`), `format number`, `not (...)` with whitespace; decision tables without a matching rule return `null` (single hit) or an empty list (multiple hit) instead of `{}`
