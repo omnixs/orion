@@ -29,7 +29,7 @@ inline void check_boxed_context_filter_result(const nlohmann::json& result)
     }
 }
 
-inline constexpr char k_decision_table_function_entries_dmn[] = R"(
+inline constexpr std::string_view k_decision_table_function_entries_dmn = R"(
 <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" namespace="profile-functions">
   <inputData id="i_elapsed" name="elapsed"><variable name="elapsed" typeRef="Any"/></inputData>
   <decision id="d_elapsed" name="elapsedResult">

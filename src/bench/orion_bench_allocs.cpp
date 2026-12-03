@@ -344,6 +344,13 @@ struct ProfileFixtures
 
     ProfileFixtures()
     {
+        load_models();
+        probe_allocations();
+    }
+
+private:
+    void load_models()
+    {
         const auto context_result = boxed_context_engine.load_dmn_model(orion::bench::k_boxed_context_filter_dmn);
         if (!context_result) throw std::runtime_error("Failed to load boxed-context filter benchmark model");
         orion::bench::check_boxed_context_filter_result(boxed_context_engine.evaluate(boxed_context_input));
@@ -355,7 +362,10 @@ struct ProfileFixtures
         {
             throw std::runtime_error("Function-entry benchmark model returned " + function_output.dump());
         }
+    }
 
+    void probe_allocations()
+    {
         boxed_context_largest_alloc = largest_allocation_of([this] {
             benchmark::DoNotOptimize(boxed_context_engine.evaluate(boxed_context_input));
         });

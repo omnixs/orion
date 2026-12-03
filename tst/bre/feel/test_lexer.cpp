@@ -236,6 +236,18 @@ BOOST_AUTO_TEST_CASE(TestFilterClosingBracketAfterValueKeywords)
     }
 }
 
+BOOST_AUTO_TEST_CASE(TestListLiteralClosingBracketAfterValueKeywords)
+{
+    Lexer lexer;
+    for (const std::string_view expression : {"[null] and x", "[true] or false", "[false] in ys"})
+    {
+        const auto tokens = lexer.tokenize(expression);
+        const auto closing = std::ranges::find_if(tokens, [](const Token& token) { return token.text == "]"; });
+        BOOST_REQUIRE(closing != tokens.end());
+        BOOST_CHECK_EQUAL(closing->type, TokenType::RBRACKET);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(TestStringConcatenation)
 {
     Lexer lexer;

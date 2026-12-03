@@ -18,6 +18,7 @@
 
 #include <orion/bre/business_knowledge_model.hpp>
 #include <orion/api/logger.hpp>
+#include <orion/bre/ast_node.hpp>
 #include <orion/bre/bkm_manager.hpp>
 #include <orion/bre/feel/evaluator.hpp>
 #include "orion/bre/contract_violation.hpp"
@@ -100,6 +101,11 @@ namespace orion::bre
 
         // Create parameter bindings for BKM evaluation
         nlohmann::json bkm_context = input;
+        if (bkm_context.is_object())
+        {
+            // A BKM body does not run in a filter's item scope: its undefined names must still be errors
+            bkm_context.erase(FILTER_SCOPE_NULL_KEY);
+        }
 
         // Bind arguments to parameters if parameters are defined
         if (!parameters.empty()) [[likely]]

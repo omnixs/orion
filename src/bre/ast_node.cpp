@@ -28,6 +28,8 @@
 #include <array>
 #include <iomanip>
 #include <optional>
+#include <string_view>
+#include <vector>
 
 namespace orion::bre
 {
@@ -336,11 +338,18 @@ namespace orion::bre
             using std::runtime_error::runtime_error;
         };
 
+        constexpr auto BOOLEAN_BINARY_OPERATORS = std::to_array<std::string_view>(
+            {"<", ">", "<=", ">=", "=", "==", "!=", "and", "or", "in"});
+
         json resolveVariable(std::string_view name, const json& context)
         {
             if (const json* value = find_variable(name, context))
             {
                 return *value;
+            }
+            if (context.contains(FILTER_SCOPE_NULL_KEY))
+            {
+                return nullptr;
             }
             std::string message("Undefined variable: '");
             message.append(name);
@@ -359,6 +368,20 @@ namespace orion::bre
             return root->type == ASTNodeType::VARIABLE && find_variable(root->value, scope) == nullptr;
         }
 
+        // Outer-scope probe of a selector: names that resolve nowhere must throw here (they may be item
+        // fields), so the null-binding marker of an enclosing filter is hidden from the probe.
+        [[nodiscard]] json evaluate_selector_probe(const ASTNode& selector, const json& input,
+                                                   const EvaluationContext& eval_ctx)
+        {
+            if (!input.contains(FILTER_SCOPE_NULL_KEY))
+            {
+                return selector.evaluate(input, eval_ctx);
+            }
+            json strict_scope = input;
+            strict_scope.erase(FILTER_SCOPE_NULL_KEY);
+            return selector.evaluate(strict_scope, eval_ctx);
+        }
+
         // DMN 1.5 §10.3.2.5: a selector that evaluates to a number is an index, anything else a predicate.
         [[nodiscard]] std::optional<json> try_evaluate_index(const ASTNode& selector, const json& input,
                                                              const EvaluationContext& eval_ctx)
@@ -369,7 +392,7 @@ namespace orion::bre
             }
             try
             {
-                json value = selector.evaluate(input, eval_ctx);
+                json value = evaluate_selector_probe(selector, input, eval_ctx);
                 if (value.is_number()) return value;
             }
             catch (const UndefinedVariableError&)
@@ -397,53 +420,59 @@ namespace orion::bre
             return nullptr;
         }
 
+        // Keys point into the previous item, which outlives the loop in filter_by_predicate.
+        using InjectedKeys = std::vector<std::string_view>;
+
+        // Undo the previous item's injections so its fields do not leak into the next predicate.
+        void restore_injected_keys(json& scope, const json& input, InjectedKeys& injected_keys)
+        {
+            for (const std::string_view key : injected_keys)
+            {
+                if (auto original = input.find(key); original != input.end())
+                {
+                    scope[key] = *original;
+                }
+                else
+                {
+                    scope.erase(key);
+                }
+            }
+            injected_keys.clear();
+        }
+
+        // Item scope per DMN 1.5 §10.3.2.5: the outer scope plus `item` and, for a context, its entries.
+        void inject_item(json& scope, const json& item, InjectedKeys& injected_keys)
+        {
+            scope["item"] = item;
+            if (!item.is_object()) return;
+            for (auto it = item.begin(); it != item.end(); ++it)
+            {
+                scope[it.key()] = it.value();
+                injected_keys.emplace_back(it.key());
+            }
+        }
+
         [[nodiscard]] json filter_by_predicate(const json& list, const ASTNode& predicate, const json& input,
                                                const EvaluationContext& eval_ctx)
         {
             json result = json::array();
             json local_ctx = input.is_object() ? input : json::object();
-
-            // Keys injected by the previous item, undone before the next one so its fields do not leak.
-            std::vector<std::string> injected_keys;
+            local_ctx[FILTER_SCOPE_NULL_KEY] = true;
+            InjectedKeys injected_keys;
 
             for (const auto& item : list)
             {
-                for (const auto& key : injected_keys)
-                {
-                    if (auto original = input.find(key); original != input.end())
-                    {
-                        local_ctx[key] = *original;
-                    }
-                    else
-                    {
-                        local_ctx.erase(key);
-                    }
-                }
-                injected_keys.clear();
-
-                local_ctx["item"] = item;
-                if (item.is_object())
-                {
-                    for (auto it = item.begin(); it != item.end(); ++it)
-                    {
-                        local_ctx[it.key()] = it.value();
-                        injected_keys.push_back(it.key());
-                    }
-                }
+                restore_injected_keys(local_ctx, input, injected_keys);
+                inject_item(local_ctx, item, injected_keys);
 
                 json matched;
                 try
                 {
                     matched = predicate.evaluate(local_ctx, eval_ctx);
                 }
-                catch (const UndefinedVariableError&)
-                {
-                    // A predicate that cannot be evaluated for this item (e.g. missing field) is not true
-                    continue;
-                }
                 catch (const json::exception&)
                 {
-                    continue;
+                    continue; // FEEL: an operation on incompatible types is null, which is not true
                 }
                 if (matched.is_boolean() && matched.get<bool>())
                 {
@@ -494,9 +523,8 @@ namespace orion::bre
             case ASTNodeType::LITERAL_NUMBER:
                 return node.literal_value.is_boolean();
             case ASTNodeType::BINARY_OP:
-                return node.value == "<" || node.value == ">" || node.value == "<=" || node.value == ">=" ||
-                    node.value == "=" || node.value == "==" || node.value == "!=" || node.value == "and" ||
-                    node.value == "or" || node.value == "in";
+                return std::ranges::find(BOOLEAN_BINARY_OPERATORS, std::string_view(node.value)) !=
+                    BOOLEAN_BINARY_OPERATORS.end();
             default:
                 return false;
         }

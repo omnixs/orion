@@ -417,6 +417,39 @@ BOOST_AUTO_TEST_CASE(test_filter_items_missing_a_field_are_not_selected)
     }
 }
 
+BOOST_AUTO_TEST_CASE(test_filter_items_missing_a_field_are_null_in_predicates)
+{
+    const json input = {{"xs", {{{"a", 1}}, {{"a", 2}, {"b", 3}}, {{"a", 3}, {"b", nullptr}}}}};
+
+    for (const auto& evaluate : {evaluate_text, evaluate_ast})
+    {
+        // An unresolved name is null in item scope (as is item.b), so null-true predicates select the item.
+        BOOST_CHECK(evaluate("xs[b = null]", input) == json::array({input["xs"][0], input["xs"][2]}));
+        BOOST_CHECK(evaluate("xs[item.b = null]", input) == json::array({input["xs"][0], input["xs"][2]}));
+        BOOST_CHECK(evaluate("xs[b = 3]", input) == json::array({input["xs"][1]}));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_nested_filter_selector_does_not_see_outer_null_binding)
+{
+    // The inner selector's field `g` belongs to the inner items; it must not resolve to null while the
+    // selector is probed as an index in the outer item scope.
+    const json input = {{"outer", {{{"ys", {{{"g", true}}, {{"g", false}}}}}}}};
+
+    for (const auto& evaluate : {evaluate_text, evaluate_ast})
+    {
+        BOOST_CHECK_EQUAL(evaluate("count(outer[count(ys[if g then 1 else 2]) > 0])", input), 0);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_sort_with_range_and_filter_inside_call_parentheses)
+{
+    const json input = {{"xs", {5, 7, 6}}};
+    const std::string sorted = "sort(for i in 1..3 return xs[i], function(a, b) a > b)";
+    BOOST_CHECK(evaluate_text(sorted, input) == json::array({7, 6, 5}));
+    BOOST_CHECK_EQUAL(evaluate_text(sorted + "[1]", input), 7);
+}
+
 BOOST_AUTO_TEST_CASE(test_filter_repros_from_profile)
 {
     const json input = {

@@ -220,7 +220,7 @@ namespace orion::bre::feel {
     public:
         [[nodiscard]] bool empty() const noexcept { return size_ == 0 && overflow_.empty(); }
 
-        DelimiterFrame& back() noexcept
+        [[nodiscard]] DelimiterFrame& back() noexcept
         {
             return overflow_.empty() ? frames_[size_ - 1] : overflow_.back();
         }
@@ -255,6 +255,44 @@ namespace orion::bre::feel {
         std::vector<DelimiterFrame> overflow_;
     };
 
+    // Same rule as the lexer: a '[' that closes an open-bound range ([a..b[) is followed by a postfix
+    // character. Any other '[' (a filter or list, e.g. "return xs[i]" after "1..3") opens a new frame.
+    [[nodiscard]] bool ends_open_range_bound(std::string_view text, size_t position)
+    {
+        if (trim_view(text.substr(0, position)).ends_with("..")) return false;
+        const auto next = text.find_first_not_of(" \t\r\n", position + 1);
+        return next == std::string_view::npos || std::string_view(".,)}").contains(text[next]);
+    }
+
+    void close_paren(DelimiterStack& delimiters, size_t target_open, bool& target_closed)
+    {
+        if (delimiters.empty()) return;
+        const DelimiterFrame& top = delimiters.back();
+        if (top.opening == '(')
+        {
+            target_closed = top.position == target_open;
+            delimiters.pop();
+        }
+        else if (top.is_range && top.opening != '{')
+        {
+            delimiters.pop(); // (a..b) closing a range opened with '[' or ']'
+        }
+    }
+
+    void close_bracket(DelimiterStack& delimiters, size_t position)
+    {
+        if (!delimiters.empty())
+        {
+            const DelimiterFrame& top = delimiters.back();
+            if (top.opening == '[' || (top.is_range && (top.opening == '(' || top.opening == ']')))
+            {
+                delimiters.pop();
+                return;
+            }
+        }
+        delimiters.push({']', position}); // ]a..b] opens a range
+    }
+
     void consume_delimiter(std::string_view text, size_t position,
                            DelimiterStack& delimiters,
                            size_t target_open, bool& target_closed)
@@ -265,50 +303,31 @@ namespace orion::bre::feel {
             if (!delimiters.empty()) delimiters.back().is_range = true;
             return;
         }
-        if (current == '[' && !trim_view(text.substr(0, position)).ends_with("..") &&
-            !delimiters.empty() && delimiters.back().is_range &&
-            (delimiters.back().opening == '[' || delimiters.back().opening == '(' ||
-             delimiters.back().opening == ']'))
+        switch (current)
         {
-            delimiters.pop();
-            return;
-        }
-        if (current == '(' || current == '[' || current == '{')
-        {
-            delimiters.push({current, position});
-            return;
-        }
-        if (current == ')' && !delimiters.empty() &&
-            (delimiters.back().opening == '[' || delimiters.back().opening == ']') &&
-            delimiters.back().is_range)
-        {
-            delimiters.pop();
-            return;
-        }
-        if (current == ')' && !delimiters.empty() && delimiters.back().opening == '(')
-        {
-            target_closed = delimiters.back().position == target_open;
-            delimiters.pop();
-            return;
-        }
-        if (current == ']')
-        {
-            if (!delimiters.empty() &&
-                ((delimiters.back().opening == '[') ||
-                 (delimiters.back().opening == '(' && delimiters.back().is_range) ||
-                 (delimiters.back().opening == ']' && delimiters.back().is_range)))
-            {
-                delimiters.pop();
-            }
-            else
-            {
-                delimiters.push({']', position});
-            }
-            return;
-        }
-        if (current == '}' && !delimiters.empty() && delimiters.back().opening == '{')
-        {
-            delimiters.pop();
+            case '[':
+                if (!delimiters.empty() && delimiters.back().is_range && delimiters.back().opening != '{' &&
+                    ends_open_range_bound(text, position))
+                {
+                    delimiters.pop();
+                    return;
+                }
+                [[fallthrough]];
+            case '(':
+            case '{':
+                delimiters.push({current, position});
+                return;
+            case ')':
+                close_paren(delimiters, target_open, target_closed);
+                return;
+            case ']':
+                close_bracket(delimiters, position);
+                return;
+            case '}':
+                if (!delimiters.empty() && delimiters.back().opening == '{') delimiters.pop();
+                return;
+            default:
+                return;
         }
     }
 
@@ -498,60 +517,24 @@ namespace orion::bre::feel {
         return result;
     }
 
-    std::optional<json> try_evaluate_list_filter_or_projection(
-        std::string_view expression,
+    [[nodiscard]] json project_property(const json& list, std::string_view property)
+    {
+        json out = json::array();
+        out.get_ref<json::array_t&>().reserve(list.size());
+        for (const auto& item : list)
+        {
+            const auto it = item.find(property); // end() for non-objects, which project as null
+            out.push_back(it != item.end() ? *it : json(nullptr));
+        }
+        return out;
+    }
+
+    // Filter: <listExpr>[<selector>]
+    std::optional<json> try_apply_trailing_selector(
+        std::string_view expr,
         const json& input,
         const EvaluationContext& eval_ctx)
     {
-        const std::string_view expr = trim_view(expression);
-
-        // Projection: <listExpr>.<property>
-        if (auto dot_pos = find_last_top_level_char(expr, '.'); dot_pos.has_value())
-        {
-            const size_t pos = dot_pos.value();
-            if (pos > 0 && pos + 1 < expr.size())
-            {
-                std::string base_expr = trim_copy(expr.substr(0, pos));
-                std::string prop_name = trim_copy(expr.substr(pos + 1));
-
-                if (!base_expr.empty() && !prop_name.empty())
-                {
-                    // Restrict projection interception to list-shaped bases (e.g. [..].y)
-                    // so numeric literals like -3.14 are not treated as property access.
-                    if (base_expr.back() != ']')
-                    {
-                        return std::nullopt;
-                    }
-
-                    json base_val = Evaluator::evaluate(base_expr, input, eval_ctx);
-                    if (base_val.is_array())
-                    {
-                        json out = json::array();
-                        for (const auto& item : base_val)
-                        {
-                            if (item.is_object())
-                            {
-                                if (auto it = item.find(prop_name); it != item.end())
-                                {
-                                    out.push_back(*it);
-                                }
-                                else
-                                {
-                                    out.push_back(nullptr);
-                                }
-                            }
-                            else
-                            {
-                                out.push_back(nullptr);
-                            }
-                        }
-                        return out;
-                    }
-                }
-            }
-        }
-
-        // Filter: <listExpr>[<predicate>]
         const auto last_significant = last_significant_position(expr);
         if (!last_significant || expr[*last_significant] != ']')
         {
@@ -559,20 +542,20 @@ namespace orion::bre::feel {
         }
         const size_t rbracket = *last_significant;
 
-        auto lbracket_opt = find_last_top_level_char(expr, '[');
+        const auto lbracket_opt = find_last_top_level_char(expr, '[');
         if (!lbracket_opt.has_value())
         {
             return std::nullopt;
         }
 
-        size_t lbracket = lbracket_opt.value();
+        const size_t lbracket = lbracket_opt.value();
         if (lbracket == 0 || lbracket + 1 >= rbracket)
         {
             return std::nullopt;
         }
 
-        std::string base_expr = trim_copy(expr.substr(0, lbracket));
-        std::string selector_expr = trim_copy(expr.substr(lbracket + 1, rbracket - lbracket - 1));
+        const std::string_view base_expr = trim_view(expr.substr(0, lbracket));
+        const std::string_view selector_expr = trim_view(expr.substr(lbracket + 1, rbracket - lbracket - 1));
         if (base_expr.empty() || selector_expr.empty())
         {
             return std::nullopt;
@@ -604,6 +587,39 @@ namespace orion::bre::feel {
         }
 
         return apply_list_selector(base_val, *selector_ast, input, eval_ctx);
+    }
+
+    std::optional<json> try_evaluate_list_filter_or_projection(
+        std::string_view expression,
+        const json& input,
+        const EvaluationContext& eval_ctx)
+    {
+        const std::string_view expr = trim_view(expression);
+
+        // Projection: <listExpr>.<property>
+        if (const auto dot_pos = find_last_top_level_char(expr, '.');
+            dot_pos.has_value() && *dot_pos > 0 && *dot_pos + 1 < expr.size())
+        {
+            const std::string_view base_expr = trim_view(expr.substr(0, *dot_pos));
+            const std::string_view prop_name = trim_view(expr.substr(*dot_pos + 1));
+            if (!base_expr.empty() && !prop_name.empty())
+            {
+                // Restrict projection interception to list-shaped bases (e.g. [..].y)
+                // so numeric literals like -3.14 are not treated as property access.
+                if (base_expr.back() != ']')
+                {
+                    return std::nullopt;
+                }
+
+                const json base_val = Evaluator::evaluate(base_expr, input, eval_ctx);
+                if (base_val.is_array())
+                {
+                    return project_property(base_val, prop_name);
+                }
+            }
+        }
+
+        return try_apply_trailing_selector(expr, input, eval_ctx);
     }
 
     std::optional<json> try_evaluate_list_replace_match_overload(
@@ -792,14 +808,14 @@ namespace orion::bre::feel {
         {
             return nullptr;
         }
-        if (!expr.empty() && expr.back() == ']')
+        if (const auto last = last_significant_position(expr); last.has_value() && expr[*last] == ']')
         {
             return nullptr;
         }
-        if (auto dot_pos = find_last_top_level_char(expr, '.');
-            dot_pos.has_value() && trim_view(expr.substr(0, dot_pos.value())).ends_with(']'))
+        if (auto dot_pos = find_last_top_level_char(expr, '.'); dot_pos.has_value())
         {
-            return nullptr;
+            const auto base_last = last_significant_position(expr.substr(0, dot_pos.value()));
+            if (base_last.has_value() && expr[*base_last] == ']') return nullptr;
         }
 
         try
