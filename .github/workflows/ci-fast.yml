@@ -92,8 +92,10 @@ jobs:
         New-Item -ItemType Directory -Force -Path "${{ matrix.vcpkg_archives }}" | Out-Null
         New-Item -ItemType Directory -Force -Path "${{ matrix.vcpkg_downloads }}" | Out-Null
         git clone https://github.com/microsoft/vcpkg.git "${{ matrix.vcpkg_root }}"
+        if ($LASTEXITCODE -ne 0) { throw 'vcpkg clone failed.' }
         git -C "${{ matrix.vcpkg_root }}" checkout --detach $env:VCPKG_COMMIT
-        & "${{ matrix.vcpkg_root }}\bootstrap-vcpkg.bat"
+        if ($LASTEXITCODE -ne 0) { throw 'vcpkg pinned checkout failed.' }
+        ./tools/scripts/bootstrap_vcpkg_windows.ps1 -VcpkgRoot "${{ matrix.vcpkg_root }}"
 
         Add-Content -Path $env:GITHUB_ENV -Value "VCPKG_ROOT=${{ matrix.vcpkg_root }}"
         Add-Content -Path $env:GITHUB_ENV -Value "VCPKG_DEFAULT_BINARY_CACHE=${{ matrix.vcpkg_archives }}"
@@ -172,6 +174,9 @@ jobs:
       working-directory: ${{ github.workspace }}
       env:
         ORION_TCK_RUN_ALL: 0
+
+    - name: Run Allocation Failure Regression
+      run: ctest --test-dir build -C Debug -R '^variable_allocation_failure$' --output-on-failure
 
     # OFF (or ON without a time zone database) must have no std::chrono symbols; ON with one must have them.
     - name: Check std::chrono symbols match ORION_ENABLE_TZDB (tzdb ${{ matrix.tzdb }})

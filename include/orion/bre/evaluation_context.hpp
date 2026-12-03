@@ -45,6 +45,19 @@ namespace orion::bre
         const std::map<std::string, const BusinessKnowledgeModel*, std::less<>>* bkm_map = nullptr;
 
         /**
+         * @brief Evaluate names that resolve nowhere in scope to null instead of throwing (Orion extension)
+         *
+         * DMN 1.5 Table 68 (§10.3.2.5) defines the item scope of a list filter but not what a name missing
+         * from it evaluates to. Orion treats it as null, so a predicate over sparse items neither throws
+         * per item nor drops items for which the predicate is true on null (`b = null`).
+         *
+         * Set on a per-call copy by list filters while a predicate runs. It is deliberately not part of the
+         * data scope: request data cannot toggle it. A BKM body evaluates with a fresh context, so its
+         * undefined names stay errors even when it is called from a filter predicate.
+         */
+        bool unresolved_names_are_null = false;
+
+        /**
          * @brief Construct evaluation context with required resources
          * @param cache Reference to engine's regex cache (must outlive this context)
          */

@@ -278,10 +278,10 @@ namespace orion::bre::feel {
         return false;
     }
 
-    // Helper: Handle range test [a..b], (a..b), [a..b), (a..b]
+    // Helper: Handle range test [a..b], (a..b), [a..b), (a..b], including the ]a..b] / [a..b[ aliases
     static auto match_range_pattern(std::string_view test)
     {
-        return ctre::match<R"(^\s*([\[(])\s*(.+)\s*\.\.\s*(.+)\s*([\])])\s*$)">(test);
+        return ctre::match<R"(^\s*([\[(\]])\s*(.+)\s*\.\.\s*(.+)\s*([\])\[])\s*$)">(test);
     }
 
     static bool match_range(std::string_view test, std::string_view candidate)

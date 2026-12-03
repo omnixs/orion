@@ -21,6 +21,7 @@
 #include <orion/bre/bkm_manager.hpp>
 #include <orion/bre/feel/evaluator.hpp>
 #include "orion/bre/contract_violation.hpp"
+#include <new>
 
 
 using json = nlohmann::json;
@@ -121,6 +122,10 @@ namespace orion::bre
             try
             {
                 result = expression_ast->evaluate(bkm_context, bkm_eval_ctx);
+            }
+            catch (const std::bad_alloc&)
+            {
+                throw;
             }
             catch (const std::exception& e)
             {

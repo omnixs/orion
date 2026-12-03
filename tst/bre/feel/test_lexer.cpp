@@ -13,6 +13,7 @@
 #include <orion/bre/feel/lexer.hpp>
 #include <orion/bre/feel/evaluator.hpp>
 #include <orion/bre/feel/regex_cache.hpp>
+#include <algorithm>
 
 using namespace orion::bre::feel;
 
@@ -218,6 +219,33 @@ BOOST_AUTO_TEST_CASE(TestComplexExpression)
     BOOST_CHECK_EQUAL(tokens[5].text, ">");
     BOOST_CHECK_EQUAL(tokens[6].type, TokenType::NUMBER);
     BOOST_CHECK_EQUAL(tokens[6].text, "5");
+}
+
+BOOST_AUTO_TEST_CASE(TestFilterClosingBracketAfterValueKeywords)
+{
+    Lexer lexer;
+    for (const std::string_view expression : {
+             "for x in xs[b != null] return x.a",
+             "for x in xs[b = true] return x.a",
+             "for x in xs[b = false] return x.a"})
+    {
+        const auto tokens = lexer.tokenize(expression);
+        const auto closing = std::ranges::find_if(tokens, [](const Token& token) { return token.text == "]"; });
+        BOOST_REQUIRE(closing != tokens.end());
+        BOOST_CHECK_EQUAL(closing->type, TokenType::RBRACKET);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(TestListLiteralClosingBracketAfterValueKeywords)
+{
+    Lexer lexer;
+    for (const std::string_view expression : {"[null] and x", "[true] or false", "[false] in ys"})
+    {
+        const auto tokens = lexer.tokenize(expression);
+        const auto closing = std::ranges::find_if(tokens, [](const Token& token) { return token.text == "]"; });
+        BOOST_REQUIRE(closing != tokens.end());
+        BOOST_CHECK_EQUAL(closing->type, TokenType::RBRACKET);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(TestStringConcatenation)

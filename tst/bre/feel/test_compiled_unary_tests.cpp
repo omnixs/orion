@@ -94,10 +94,24 @@ BOOST_AUTO_TEST_CASE(evaluator_compile_leaves_text_forms_to_evaluate)
 {
     BOOST_TEST(Evaluator::compile("sort(list, function(x, y) x < y)") == nullptr);
     BOOST_TEST(Evaluator::compile("list[item > 1]") == nullptr);
+    BOOST_TEST(Evaluator::compile("list[item > 1] // trailing comment") == nullptr);
+    BOOST_TEST(Evaluator::compile("[{a: 1}, {a: 2}].a // trailing comment") == nullptr);
+    BOOST_TEST(Evaluator::compile("[{a: 1}, {a: 2}] /* c */ .a") == nullptr);
     BOOST_TEST(Evaluator::compile("[{a: 1}, {a: 2}].a") == nullptr);
     BOOST_TEST(Evaluator::compile("replace(\"abc\", \"b\", \"x\")") == nullptr);
     BOOST_TEST(Evaluator::compile("function(x) x + 1") == nullptr);
     BOOST_TEST(Evaluator::compile("1 +") == nullptr);
+}
+
+BOOST_AUTO_TEST_CASE(range_aliases_with_reversed_brackets)
+{
+    BOOST_TEST(!unary_test_matches("]1..5]", "1"));
+    BOOST_TEST(unary_test_matches("]1..5]", "5"));
+    BOOST_TEST(unary_test_matches("[1..5[", "1"));
+    BOOST_TEST(!unary_test_matches("[1..5[", "5"));
+    BOOST_TEST(!unary_test_matches("]1..5[", "1"));
+    BOOST_TEST(!unary_test_matches("]1..5[", "5"));
+    BOOST_TEST(unary_test_matches("]1..5[", "3"));
 }
 
 BOOST_AUTO_TEST_CASE(not_tests_allow_whitespace_before_parenthesis)

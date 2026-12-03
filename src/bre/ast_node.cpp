@@ -27,6 +27,9 @@
 #include <algorithm>
 #include <array>
 #include <iomanip>
+#include <optional>
+#include <string_view>
+#include <vector>
 
 namespace orion::bre
 {
@@ -256,7 +259,7 @@ namespace orion::bre
         }
 
         /**
-         * @brief Resolve a variable from context with multiple naming variants
+         * @brief Find a variable in context with multiple naming variants
          * 
          * Tries multiple variations of the variable name to handle DMN naming flexibility:
          * - Exact match
@@ -264,13 +267,15 @@ namespace orion::bre
          * - Lowercase
          * - Lowercase with underscores
          * - No spaces
+         *
+         * @return Pointer into @p context, or nullptr when no variant is defined
          */
-        json resolveVariable(std::string_view name, const json& context)
+        [[nodiscard]] const json* find_variable(std::string_view name, const json& context)
         {
             // Try exact match first (hot path — avoids all string allocations)
             if (auto it = context.find(name); it != context.end())
             {
-                return *it;
+                return &*it;
             }
             
             // Try with underscores instead of spaces (only if name contains spaces)
@@ -280,7 +285,7 @@ namespace orion::bre
                 std::replace(underscored.begin(), underscored.end(), ' ', '_');
                 if (auto it = context.find(underscored); it != context.end())
                 {
-                    return *it;
+                    return &*it;
                 }
                 
                 // Try lowercase with underscores
@@ -290,7 +295,7 @@ namespace orion::bre
                 {
                     if (auto it = context.find(lower_us); it != context.end())
                     {
-                        return *it;
+                        return &*it;
                     }
                 }
                 
@@ -299,7 +304,7 @@ namespace orion::bre
                 nospace.erase(std::remove(nospace.begin(), nospace.end(), ' '), nospace.end());
                 if (auto it = context.find(nospace); it != context.end())
                 {
-                    return *it;
+                    return &*it;
                 }
             }
             
@@ -320,15 +325,162 @@ namespace orion::bre
                     std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
                     if (auto it = context.find(lower); it != context.end())
                     {
-                        return *it;
+                        return &*it;
                     }
                 }
             }
-            
-            // Variable not found
-            std::ostringstream oss;
-            oss << "Undefined variable: '" << name << "'";
-            throw std::runtime_error(oss.str());
+            return nullptr;
+        }
+
+        class UndefinedVariableError final : public std::runtime_error
+        {
+        public:
+            using std::runtime_error::runtime_error;
+        };
+
+        constexpr auto BOOLEAN_BINARY_OPERATORS = std::to_array<std::string_view>(
+            {"<", ">", "<=", ">=", "=", "==", "!=", "and", "or", "in"});
+
+        json resolveVariable(std::string_view name, const json& context, bool unresolved_is_null)
+        {
+            if (const json* value = find_variable(name, context))
+            {
+                return *value;
+            }
+            if (unresolved_is_null)
+            {
+                return nullptr;
+            }
+            std::string message("Undefined variable: '");
+            message.append(name);
+            message.push_back('\'');
+            throw UndefinedVariableError(message);
+        }
+
+        // A bare name, or a path rooted at one, that is not defined in scope can only mean an item field.
+        [[nodiscard]] bool reads_unresolved_root_name(const ASTNode& node, const json& scope)
+        {
+            const ASTNode* root = &node;
+            while (root->type == ASTNodeType::PROPERTY_ACCESS && !root->children.empty())
+            {
+                root = root->children.front().get();
+            }
+            return root->type == ASTNodeType::VARIABLE && find_variable(root->value, scope) == nullptr;
+        }
+
+        // Outer-scope probe of a selector: names that resolve nowhere must throw here (they may be item
+        // fields), so null-binding of an enclosing filter is switched off on a cheap context copy.
+        [[nodiscard]] json evaluate_selector_probe(const ASTNode& selector, const json& input,
+                                                   const EvaluationContext& eval_ctx)
+        {
+            if (!eval_ctx.unresolved_names_are_null)
+            {
+                return selector.evaluate(input, eval_ctx);
+            }
+            EvaluationContext strict_ctx(eval_ctx);
+            strict_ctx.unresolved_names_are_null = false;
+            return selector.evaluate(input, strict_ctx);
+        }
+
+        // DMN 1.5 §10.3.2.5: a selector that evaluates to a number is an index, anything else a predicate.
+        [[nodiscard]] std::optional<json> try_evaluate_index(const ASTNode& selector, const json& input,
+                                                             const EvaluationContext& eval_ctx)
+        {
+            if (is_boolean_expression(selector) || reads_unresolved_root_name(selector, input))
+            {
+                return std::nullopt;
+            }
+            try
+            {
+                json value = evaluate_selector_probe(selector, input, eval_ctx);
+                if (value.is_number()) return value;
+            }
+            catch (const UndefinedVariableError&)
+            {
+                // Refers to item fields; the selector is evaluated per item instead
+            }
+            catch (const json::exception&)
+            {
+                // Type error in outer scope; the selector is evaluated per item instead
+            }
+            return std::nullopt;
+        }
+
+        // Positions are 1-based from the start or negative from the end; checked before narrowing.
+        [[nodiscard]] json select_by_index(const json& list, double position)
+        {
+            if (!std::isfinite(position) || std::trunc(position) != position)
+            {
+                return nullptr;
+            }
+            const double index = std::trunc(position);
+            const auto size = static_cast<double>(list.size());
+            if (index >= 1.0 && index <= size) return list[static_cast<std::size_t>(index) - 1];
+            if (index <= -1.0 && -index <= size) return list[list.size() - static_cast<std::size_t>(-index)];
+            return nullptr;
+        }
+
+        // Keys point into the previous item, which outlives the loop in filter_by_predicate.
+        using InjectedKeys = std::vector<std::string_view>;
+
+        // Undo the previous item's injections so its fields do not leak into the next predicate.
+        void restore_injected_keys(json& scope, const json& input, InjectedKeys& injected_keys)
+        {
+            for (const std::string_view key : injected_keys)
+            {
+                if (auto original = input.find(key); original != input.end())
+                {
+                    scope[key] = *original;
+                }
+                else
+                {
+                    scope.erase(key);
+                }
+            }
+            injected_keys.clear();
+        }
+
+        // Item scope per DMN 1.5 §10.3.2.5: the outer scope plus `item` and, for a context, its entries.
+        void inject_item(json& scope, const json& item, InjectedKeys& injected_keys)
+        {
+            scope["item"] = item;
+            if (!item.is_object()) return;
+            for (auto it = item.begin(); it != item.end(); ++it)
+            {
+                scope[it.key()] = it.value();
+                injected_keys.emplace_back(it.key());
+            }
+        }
+
+        [[nodiscard]] json filter_by_predicate(const json& list, const ASTNode& predicate, const json& input,
+                                               const EvaluationContext& eval_ctx)
+        {
+            json result = json::array();
+            json local_ctx = input.is_object() ? input : json::object();
+            EvaluationContext item_ctx(eval_ctx); // per-call copy; Orion extension, see unresolved_names_are_null
+            item_ctx.unresolved_names_are_null = true;
+            InjectedKeys injected_keys;
+
+            for (const auto& item : list)
+            {
+                restore_injected_keys(local_ctx, input, injected_keys);
+                inject_item(local_ctx, item, injected_keys);
+
+                json matched;
+                try
+                {
+                    matched = predicate.evaluate(local_ctx, item_ctx);
+                }
+                catch (const json::exception&)
+                {
+                    continue; // FEEL: an operation on incompatible types is null, which is not true
+                }
+                if (matched.is_boolean() && matched.get<bool>())
+                {
+                    result.push_back(item);
+                }
+            }
+            return result;
         }
         
         /**
@@ -356,7 +508,50 @@ namespace orion::bre
             return true; // Non-empty objects/arrays are truthy
         }
     }
-    
+
+    bool is_boolean_expression(const ASTNode& node) noexcept
+    {
+        switch (node.type)
+        {
+            case ASTNodeType::BETWEEN:
+            case ASTNodeType::INSTANCE_OF:
+            case ASTNodeType::UNARY_TEST:
+            case ASTNodeType::QUANTIFIED_EXPR:
+                return true;
+            case ASTNodeType::UNARY_OP:
+            case ASTNodeType::FUNCTION_CALL:
+                return node.value == "not";
+            case ASTNodeType::LITERAL_NUMBER:
+                return node.literal_value.is_boolean();
+            case ASTNodeType::BINARY_OP:
+                return std::ranges::find(BOOLEAN_BINARY_OPERATORS, std::string_view(node.value)) !=
+                    BOOLEAN_BINARY_OPERATORS.end();
+            default:
+                return false;
+        }
+    }
+
+    json apply_list_selector(const json& list, const ASTNode& selector, const json& input,
+                             const EvaluationContext& eval_ctx)
+    {
+        if (const auto position = try_evaluate_index(selector, input, eval_ctx))
+        {
+            if (list.is_array())
+            {
+                return select_by_index(list, position->get<double>());
+            }
+            // DMN 1.5 Table 68 allows numeric selection of a scalar only at index 1.
+            const double index = position->get<double>();
+            return std::isfinite(index) && index == 1.0 ? list : json(nullptr);
+        }
+        if (!list.is_array())
+        {
+            const json singleton = json::array({list});
+            return filter_by_predicate(singleton, selector, input, eval_ctx);
+        }
+        return filter_by_predicate(list, selector, input, eval_ctx);
+    }
+
     json ASTNode::evaluate(const json& input, const EvaluationContext& eval_ctx) const
     {
         switch (type)
@@ -427,7 +622,7 @@ namespace orion::bre
         
         case ASTNodeType::VARIABLE:
         {
-            return resolveVariable(value, input);
+            return resolveVariable(value, input, eval_ctx.unresolved_names_are_null);
         }           case ASTNodeType::UNARY_OP:
             {
                 if (children.size() != 1)
@@ -1695,73 +1890,7 @@ namespace orion::bre
                 auto list_val = children[0]->evaluate(input, eval_ctx);
                 
                 if (list_val.is_null()) return nullptr;
-                // DMN: singleton coercion - non-list value treated as [value]
-                if (!list_val.is_array())
-                {
-                    list_val = json::array({list_val});
-                }
-                
-                auto& filter = children[1];
-                
-                // Check if filter is a numeric index
-                auto idx_val = filter->evaluate(input, eval_ctx);
-                if (idx_val.is_number())
-                {
-                    int idx = static_cast<int>(idx_val.get<double>());
-                    int size = static_cast<int>(list_val.size());
-                    
-                    if (idx > 0 && idx <= size) return list_val[idx - 1];
-                    if (idx < 0 && -idx <= size) return list_val[size + idx];
-                    return nullptr;
-                }
-                
-                // Filter by condition
-                json result = json::array();
-                json local_ctx = input.is_object() ? input : json::object();
-
-                // Keys injected by the previous item, so they can be undone before
-                // the next iteration. Without this, an item's properties leak into
-                // the predicate evaluation of subsequent items.
-                std::vector<std::string> injected_keys;
-
-                for (size_t i = 0; i < list_val.size(); ++i)
-                {
-                    const auto& item = list_val[i];
-
-                    // Undo the previous item's injections: restore the original
-                    // value where the input shadowed one, otherwise remove the key.
-                    for (const auto& key : injected_keys)
-                    {
-                        if (auto original = input.find(key); original != input.end())
-                        {
-                            local_ctx[key] = *original;
-                        }
-                        else
-                        {
-                            local_ctx.erase(key);
-                        }
-                    }
-                    injected_keys.clear();
-
-                    local_ctx["item"] = item;
-
-                    // If item is context, merge its keys into local scope
-                    if (item.is_object())
-                    {
-                        for (auto it = item.begin(); it != item.end(); ++it)
-                        {
-                            local_ctx[it.key()] = it.value();
-                            injected_keys.push_back(it.key());
-                        }
-                    }
-                    
-                    auto cond_result = filter->evaluate(local_ctx, eval_ctx);
-                    if (cond_result.is_boolean() && cond_result.get<bool>())
-                    {
-                        result.push_back(item);
-                    }
-                }
-                return result;
+                return apply_list_selector(list_val, *children[1], input, eval_ctx);
             }
             case ASTNodeType::RANGE:
             {

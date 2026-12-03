@@ -15,6 +15,7 @@
  */
 
 #include <boost/test/unit_test.hpp>
+#include <orion/api/engine.hpp>
 #include <orion/bre/feel/lexer.hpp>
 #include <orion/bre/feel/parser.hpp>
 #include <nlohmann/json.hpp>
@@ -103,6 +104,35 @@ BOOST_AUTO_TEST_CASE(range_opening_bracket_alias_is_exclusive)
     BOOST_CHECK_EQUAL(parse_and_evaluate("1 in ]1..10]").get<bool>(), false);
     BOOST_CHECK_EQUAL(parse_and_evaluate("2 in ]1..10]").get<bool>(), true);
     BOOST_CHECK_EQUAL(parse_and_evaluate("10 in ]1..10]").get<bool>(), true);
+}
+
+BOOST_AUTO_TEST_CASE(range_aliases_on_both_ends_are_exclusive)
+{
+    // ]1..10[ is the FEEL alias for (1..10)
+    BOOST_CHECK_EQUAL(parse_and_evaluate("1 in ]1..10[").get<bool>(), false);
+    BOOST_CHECK_EQUAL(parse_and_evaluate("5 in ]1..10[").get<bool>(), true);
+    BOOST_CHECK_EQUAL(parse_and_evaluate("10 in ]1..10[").get<bool>(), false);
+}
+
+BOOST_AUTO_TEST_CASE(range_opening_bracket_alias_in_decision_table_entry)
+{
+    orion::api::BusinessRulesEngine engine;
+    const auto loaded = engine.load_dmn_model(R"(
+<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" namespace="range-alias">
+  <decision id="d_range" name="inRange">
+    <decisionTable hitPolicy="FIRST">
+      <input><inputExpression typeRef="number"><text>value</text></inputExpression></input>
+      <output name="result" typeRef="boolean"/>
+      <rule><inputEntry><text>]1..5]</text></inputEntry><outputEntry><text>true</text></outputEntry></rule>
+      <rule><inputEntry><text>-</text></inputEntry><outputEntry><text>false</text></outputEntry></rule>
+    </decisionTable>
+  </decision>
+</definitions>)");
+    BOOST_REQUIRE(loaded.has_value());
+
+    BOOST_CHECK(engine.evaluate(json{{"value", 1}}).at("inRange") == false);
+    BOOST_CHECK(engine.evaluate(json{{"value", 3}}).at("inRange") == true);
+    BOOST_CHECK(engine.evaluate(json{{"value", 5}}).at("inRange") == true);
 }
 
 BOOST_AUTO_TEST_CASE(filter_bracket_is_not_treated_as_range_alias)

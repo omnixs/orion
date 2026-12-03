@@ -300,6 +300,7 @@ if(ORION_BUILD_TESTS)
       tst/bre/test_native_api.cpp
       tst/bre/test_hit_policy_debug.cpp
       tst/bre/test_decision_semantics.cpp
+      tst/bre/test_boxed_context_filters.cpp
       tst/bre/test_airline_ticketing.cpp
       tst/bre/test_namespace_support.cpp
       tst/bre/test_drg_compliance.cpp
@@ -354,12 +355,18 @@ if(ORION_BUILD_TESTS)
   target_include_directories(tst_orion PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
   set_property(TARGET tst_orion PROPERTY VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
   add_test(NAME orion_tests COMMAND tst_orion WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+  add_executable(test_variable_allocation_failure tst/bre/test_variable_allocation_failure.cpp)
+  target_link_libraries(test_variable_allocation_failure PRIVATE orion_lib)
+  target_compile_options(test_variable_allocation_failure PRIVATE
+    $<$<CXX_COMPILER_ID:GNU>:-Wno-mismatched-new-delete>)
+  add_test(NAME variable_allocation_failure COMMAND test_variable_allocation_failure)
   
   # Ensure test sources appear under tst/bre (only include existing files)
   source_group(TREE ${CMAKE_SOURCE_DIR} FILES
     tst/bre/test_main.cpp
     tst/bre/test_hit_policy_debug.cpp
     tst/bre/test_decision_semantics.cpp
+    tst/bre/test_boxed_context_filters.cpp
     tst/bre/test_airline_ticketing.cpp
     # TCK-specific tests
     tst/bre/tck/test_tck_runner.cpp
@@ -386,8 +393,16 @@ if(ORION_BUILD_TESTS)
   )
 
   if(TARGET benchmark::benchmark)
+    # Embed the shared DMN fixture so benchmark binaries do not depend on the source checkout.
+    set(ORION_BOXED_CONTEXT_FILTER_DMN_FILE "${CMAKE_SOURCE_DIR}/tst/data/boxed_context_filter_chain.dmn")
+    file(READ "${ORION_BOXED_CONTEXT_FILTER_DMN_FILE}" ORION_BOXED_CONTEXT_FILTER_DMN)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ORION_BOXED_CONTEXT_FILTER_DMN_FILE}")
+    set(ORION_BENCH_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/bench")
+    configure_file(src/bench/orion_bench_fixture_dmn.hpp.in "${ORION_BENCH_GENERATED_DIR}/orion_bench_fixture_dmn.hpp" @ONLY)
+
     add_executable(orion-bench src/bench/orion_bench.cpp src/api/spdlog_logger.cpp src/common/log.cpp)
     target_link_libraries(orion-bench PRIVATE orion_lib benchmark::benchmark spdlog::spdlog)
+    target_include_directories(orion-bench PRIVATE "${ORION_BENCH_GENERATED_DIR}")
     set_property(TARGET orion-bench PROPERTY VS_GLOBAL_IntDir "$(Configuration)\\$(ProjectName)\\")
     source_group(TREE ${CMAKE_SOURCE_DIR} FILES src/bench/orion_bench.cpp)
 
@@ -396,7 +411,7 @@ if(ORION_BUILD_TESTS)
     add_executable(orion-bench-allocs src/bench/orion_bench_allocs.cpp)
     target_link_libraries(orion-bench-allocs PRIVATE orion_lib benchmark::benchmark
         $<TARGET_NAME_IF_EXISTS:spdlog::spdlog>)
-    target_include_directories(orion-bench-allocs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_include_directories(orion-bench-allocs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include "${ORION_BENCH_GENERATED_DIR}")
     # GCC 13 static-analysis false-positive: it inlines through operator new→malloc
     # and operator delete(void*,size_t)→free and flags them as "mismatched".
     # This is the intended pattern for globally overriding new/delete with malloc.
@@ -410,7 +425,7 @@ if(ORION_BUILD_TESTS)
     add_executable(orion-bench-feel src/bench/orion_bench_feel.cpp)
     target_link_libraries(orion-bench-feel PRIVATE orion_lib benchmark::benchmark
         $<TARGET_NAME_IF_EXISTS:spdlog::spdlog>)
-    target_include_directories(orion-bench-feel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_include_directories(orion-bench-feel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include "${ORION_BENCH_GENERATED_DIR}")
     set_property(TARGET orion-bench-feel PROPERTY VS_GLOBAL_IntDir "$(Configuration)\\$(ProjectName)\\")
     source_group(TREE ${CMAKE_SOURCE_DIR} FILES src/bench/orion_bench_feel.cpp)
 

@@ -53,11 +53,13 @@
 #include <orion/bre/feel/lexer.hpp>
 #include <orion/bre/feel/parser.hpp>
 #include <orion/bre/feel/regex_cache.hpp>
+#include "orion_profile_bench_fixture.hpp"
 #include <nlohmann/json.hpp>
 #include <new>
 #include <cstddef>
 #include <cstdlib>
 #include <limits>
+#include <optional>
 
 #ifdef _WIN32
 #  include <malloc.h>
@@ -75,14 +77,38 @@ thread_local std::int64_t t_alloc_bytes  = 0;
 thread_local std::int64_t t_free_bytes   = 0;   // for net_heap_growth
 thread_local bool         t_tracking     = false;
 thread_local bool         t_in_hook      = false;
+thread_local std::int64_t t_largest_alloc = 0;
+thread_local constinit std::int64_t t_probe_bytes = 0;
+thread_local bool         t_probing      = false;
 
 inline void record_alloc(std::size_t size) noexcept
 {
-    if (!t_tracking || t_in_hook) return;
+    if (t_in_hook) return;
+    if (t_probing)
+    {
+        t_probe_bytes += static_cast<std::int64_t>(size);
+        if (static_cast<std::int64_t>(size) > t_largest_alloc)
+        {
+            t_largest_alloc = static_cast<std::int64_t>(size);
+        }
+    }
+    if (!t_tracking) return;
     t_in_hook = true;
     ++t_alloc_count;
     t_alloc_bytes += static_cast<std::int64_t>(size);
     t_in_hook = false;
+}
+
+// Google Benchmark's MemoryManager has no slot for the largest single allocation, so it is probed once up front.
+template <typename Fn>
+std::int64_t largest_allocation_of(Fn&& fn)
+{
+    t_largest_alloc = 0;
+    t_probe_bytes = 0;
+    t_probing = true;
+    fn();
+    t_probing = false;
+    return t_largest_alloc;
 }
 
 inline void record_free(std::size_t size) noexcept
@@ -302,6 +328,82 @@ struct MediumFixture
     }
 };
 
+struct ProfileFixtures
+{
+    orion::api::BusinessRulesEngine boxed_context_engine;
+    nlohmann::json boxed_context_input = orion::bench::make_boxed_context_filter_input();
+    orion::api::BusinessRulesEngine function_entries_engine;
+    nlohmann::json function_entries_input{{"elapsed", "PT20H"}};
+    std::string large_expression = orion::bench::make_large_context_expression();
+    std::int64_t boxed_context_largest_alloc = 0;
+    std::int64_t boxed_context_bytes_per_iter = 0;
+    std::int64_t function_entries_bytes_per_iter = 0;
+    std::int64_t large_tokenize_largest_alloc = 0;
+    std::int64_t large_tokenize_bytes_per_iter = 0;
+    double large_expression_chars_per_token = 0.0;
+
+    ProfileFixtures()
+    {
+        load_models();
+        probe_allocations();
+    }
+
+private:
+    void load_models()
+    {
+        const auto context_result = boxed_context_engine.load_dmn_model(orion::bench::k_boxed_context_filter_dmn);
+        if (!context_result) throw std::runtime_error("Failed to load boxed-context filter benchmark model");
+        orion::bench::check_boxed_context_filter_result(boxed_context_engine.evaluate(boxed_context_input));
+
+        const auto function_result = function_entries_engine.load_dmn_model(orion::bench::k_decision_table_function_entries_dmn);
+        if (!function_result) throw std::runtime_error("Failed to load function-entry benchmark model");
+        const auto function_output = function_entries_engine.evaluate(function_entries_input);
+        if (function_output.value("elapsedResult", "") != "short")
+        {
+            throw std::runtime_error("Function-entry benchmark model returned " + function_output.dump());
+        }
+    }
+
+    void probe_allocations()
+    {
+        boxed_context_largest_alloc = largest_allocation_of([this] {
+            benchmark::DoNotOptimize(boxed_context_engine.evaluate(boxed_context_input));
+        });
+        boxed_context_bytes_per_iter = t_probe_bytes;
+        largest_allocation_of([this] {
+            benchmark::DoNotOptimize(function_entries_engine.evaluate(function_entries_input));
+        });
+        function_entries_bytes_per_iter = t_probe_bytes;
+        orion::bre::feel::Lexer lexer;
+        std::size_t token_count = 0;
+        large_tokenize_largest_alloc = largest_allocation_of([&] {
+            token_count = lexer.tokenize(large_expression).size();
+        });
+        large_tokenize_bytes_per_iter = t_probe_bytes;
+        large_expression_chars_per_token = static_cast<double>(large_expression.size()) / static_cast<double>(token_count);
+    }
+};
+
+// Built on first use so unselected or listed-only runs skip it; setup never counts as workload allocations.
+class LazyProfileFixtures
+{
+public:
+    ProfileFixtures& get()
+    {
+        if (!fixtures_)
+        {
+            const bool tracking = t_tracking;
+            t_tracking = false;
+            fixtures_.emplace();
+            t_tracking = tracking;
+        }
+        return *fixtures_;
+    }
+
+private:
+    std::optional<ProfileFixtures> fixtures_;
+};
+
 // Global fixtures — constructed once, shared across all iterations.
 // Using global state is safe here because benchmarks are single-threaded
 // by default and engine::evaluate() is const.
@@ -444,6 +546,53 @@ static void BM_Feel_Eval_Compare_Allocs(benchmark::State& state)
     }
 }
 
+static void register_profile_benchmarks(LazyProfileFixtures& fixtures)
+{
+    // Counter maps allocate, so they are filled only in passes the MemoryManager does not track.
+    const auto evaluate_boxed_context = [&fixtures](benchmark::State& state) {
+        auto& profile = fixtures.get();
+        for (auto _ : state)
+        {
+            auto result = profile.boxed_context_engine.evaluate(profile.boxed_context_input);
+            benchmark::DoNotOptimize(result);
+        }
+        if (!t_tracking)
+        {
+            state.counters["largest_alloc_bytes"] = static_cast<double>(profile.boxed_context_largest_alloc);
+            state.counters["allocated_bytes_per_iter"] = static_cast<double>(profile.boxed_context_bytes_per_iter);
+        }
+    };
+    benchmark::RegisterBenchmark("BM_BoxedContextFilterChain_Timing", evaluate_boxed_context);
+    benchmark::RegisterBenchmark("BM_BoxedContextFilterChain_Allocs", evaluate_boxed_context);
+    benchmark::RegisterBenchmark("BM_DecisionTableFunctionEntries", [&fixtures](benchmark::State& state) {
+        auto& profile = fixtures.get();
+        for (auto _ : state)
+        {
+            auto result = profile.function_entries_engine.evaluate(profile.function_entries_input);
+            benchmark::DoNotOptimize(result);
+        }
+        if (!t_tracking)
+        {
+            state.counters["allocated_bytes_per_iter"] = static_cast<double>(profile.function_entries_bytes_per_iter);
+        }
+    });
+    benchmark::RegisterBenchmark("BM_LargeExpressionTokenize_Allocs", [&fixtures](benchmark::State& state) {
+        auto& profile = fixtures.get();
+        orion::bre::feel::Lexer lexer;
+        for (auto _ : state)
+        {
+            auto tokens = lexer.tokenize(profile.large_expression);
+            benchmark::DoNotOptimize(tokens);
+        }
+        if (!t_tracking)
+        {
+            state.counters["largest_alloc_bytes"] = static_cast<double>(profile.large_tokenize_largest_alloc);
+            state.counters["allocated_bytes_per_iter"] = static_cast<double>(profile.large_tokenize_bytes_per_iter);
+            state.counters["chars_per_token"] = profile.large_expression_chars_per_token;
+        }
+    });
+}
+
 // =============================================================================
 // Registration
 // =============================================================================
@@ -479,8 +628,10 @@ int main(int argc, char** argv)
     // are not counted in the benchmark measurements.
     SimpleFixture simple_fixture;
     MediumFixture medium_fixture;
+    LazyProfileFixtures profile_fixtures;
     g_simple = &simple_fixture;
     g_medium = &medium_fixture;
+    register_profile_benchmarks(profile_fixtures);
 
     // Register our MemoryManager — from this point onwards benchmark will
     // call Start()/Stop() around each memory-pass iteration and add the

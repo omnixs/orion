@@ -315,6 +315,24 @@ namespace orion::bre
     };
 
     /**
+     * @brief Check whether an expression is boolean by construction (comparison, logic, test)
+     *
+     * Used to tell list filter predicates from index selectors without evaluating them.
+     */
+    [[nodiscard]] bool is_boolean_expression(const ASTNode& node) noexcept;
+
+    /**
+     * @brief Apply a FEEL list selector `list[selector]` (DMN 1.5 §10.3.2.5)
+     *
+     * A selector that evaluates to a number in @p input is a 1-based index (negative counts from
+     * the end, out of range gives null); any other selector is a predicate evaluated per item.
+     *
+     * @param list Array to select from (singleton coercion is the caller's responsibility)
+     */
+    [[nodiscard]] json apply_list_selector(const json& list, const ASTNode& selector, const json& input,
+                                           const EvaluationContext& eval_ctx);
+
+    /**
      * @brief Stream operator for ASTNodeType
      * 
      * Enables printing ASTNodeType enum values to streams (useful for debugging and testing).

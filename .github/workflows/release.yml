@@ -121,8 +121,10 @@ jobs:
         shell: pwsh
         run: |
           git clone https://github.com/microsoft/vcpkg.git C:\vcpkg-orion
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg clone failed.' }
           git -C C:\vcpkg-orion checkout --detach $env:VCPKG_COMMIT
-          & 'C:\vcpkg-orion\bootstrap-vcpkg.bat'
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg pinned checkout failed.' }
+          ./tools/scripts/bootstrap_vcpkg_windows.ps1 -VcpkgRoot 'C:\vcpkg-orion'
 
           Add-Content -Path $env:GITHUB_ENV -Value 'VCPKG_ROOT=C:\vcpkg-orion'
           

@@ -23,15 +23,18 @@
 #include <orion/bre/feel/parser.hpp>
 #include "orion/bre/ast_node.hpp"
 #include "util_internal.hpp"
+#include <array>
 #include <algorithm>
 #include <cctype>
 #include <regex>
 #include <limits>
+#include <new>
 #include <iomanip>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 // Feature flag: Enable AST-based FEEL evaluation
 namespace orion::bre::feel {
@@ -74,6 +77,79 @@ namespace orion::bre::feel {
         return true;
     }
 
+    [[nodiscard]] bool is_unescaped_quote(std::string_view text, size_t position)
+    {
+        if (text[position] != '"') return false;
+        size_t backslashes = 0;
+        while (position > backslashes && text[position - backslashes - 1] == '\\')
+        {
+            ++backslashes;
+        }
+        return backslashes % 2 == 0;
+    }
+
+    [[nodiscard]] std::optional<size_t> comment_end(std::string_view text, size_t position)
+    {
+        if (position + 1 >= text.size() || text[position] != '/') return std::nullopt;
+        if (text[position + 1] == '/')
+        {
+            const auto end = text.find('\n', position + 2);
+            return end == std::string_view::npos ? text.size() : end + 1;
+        }
+        if (text[position + 1] == '*')
+        {
+            const auto end = text.find("*/", position + 2);
+            return end == std::string_view::npos ? text.size() : end + 2;
+        }
+        return std::nullopt;
+    }
+
+    [[nodiscard]] bool only_trailing_trivia(std::string_view text, size_t position)
+    {
+        while (position < text.size())
+        {
+            if (std::isspace(static_cast<unsigned char>(text[position])))
+            {
+                ++position;
+                continue;
+            }
+            if (const auto end = comment_end(text, position))
+            {
+                position = *end;
+                continue;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    [[nodiscard]] std::optional<size_t> last_significant_position(std::string_view text)
+    {
+        std::optional<size_t> last;
+        bool in_string = false;
+        for (size_t position = 0; position < text.size(); ++position)
+        {
+            if (!in_string)
+            {
+                if (const auto end = comment_end(text, position))
+                {
+                    position = *end - 1;
+                    continue;
+                }
+            }
+            if (is_unescaped_quote(text, position))
+            {
+                in_string = !in_string;
+            }
+            else if (!in_string && std::isspace(static_cast<unsigned char>(text[position])))
+            {
+                continue;
+            }
+            last = position;
+        }
+        return last;
+    }
+
     std::vector<std::string> split_top_level_arguments(std::string_view args)
     {
         std::vector<std::string> out;
@@ -87,7 +163,17 @@ namespace orion::bre::feel {
         {
             char c = args[i];
 
-            if (c == '"' && (i == 0 || args[i - 1] != '\\'))
+            if (!in_string)
+            {
+                if (const auto end = comment_end(args, i))
+                {
+                    current.append(args.substr(i, *end - i));
+                    i = *end - 1;
+                    continue;
+                }
+            }
+
+            if (is_unescaped_quote(args, i))
             {
                 in_string = !in_string;
                 current.push_back(c);
@@ -122,43 +208,194 @@ namespace orion::bre::feel {
         return out;
     }
 
-    std::optional<size_t> find_last_top_level_char(std::string_view text, char target)
+    struct DelimiterFrame
     {
-        int paren = 0;
-        int bracket = 0;
-        int brace = 0;
-        bool in_string = false;
-        std::optional<size_t> last_pos;
+        char opening;
+        size_t position;
+        bool is_range = false;
+    };
 
-        for (size_t i = 0; i < text.size(); ++i)
+    class DelimiterStack
+    {
+    public:
+        [[nodiscard]] bool empty() const noexcept { return size_ == 0 && overflow_.empty(); }
+
+        [[nodiscard]] DelimiterFrame& back() noexcept
         {
-            char c = text[i];
-
-            if (c == '"' && (i == 0 || text[i - 1] != '\\'))
-            {
-                in_string = !in_string;
-                continue;
-            }
-
-            if (in_string)
-            {
-                continue;
-            }
-
-            if (c == target && paren == 0 && bracket == 0 && brace == 0)
-            {
-                last_pos = i;
-            }
-
-            if (c == '(') ++paren;
-            else if (c == ')') --paren;
-            else if (c == '[') ++bracket;
-            else if (c == ']') --bracket;
-            else if (c == '{') ++brace;
-            else if (c == '}') --brace;
+            return overflow_.empty() ? frames_[size_ - 1] : overflow_.back();
         }
 
-        return last_pos;
+        void push(DelimiterFrame frame)
+        {
+            if (overflow_.empty() && size_ < frames_.size())
+            {
+                frames_[size_++] = frame;
+            }
+            else
+            {
+                overflow_.push_back(frame);
+            }
+        }
+
+        void pop() noexcept
+        {
+            if (overflow_.empty())
+            {
+                --size_;
+            }
+            else
+            {
+                overflow_.pop_back();
+            }
+        }
+
+    private:
+        std::array<DelimiterFrame, 32> frames_{};
+        size_t size_ = 0;
+        std::vector<DelimiterFrame> overflow_;
+    };
+
+    // Same rule as the lexer: a '[' that closes an open-bound range ([a..b[) is followed by a postfix
+    // character. Any other '[' (a filter or list, e.g. "return xs[i]" after "1..3") opens a new frame.
+    [[nodiscard]] bool ends_open_range_bound(std::string_view text, size_t position)
+    {
+        if (trim_view(text.substr(0, position)).ends_with("..")) return false;
+        const auto next = text.find_first_not_of(" \t\r\n", position + 1);
+        return next == std::string_view::npos || std::string_view(".,)}").contains(text[next]);
+    }
+
+    void close_paren(DelimiterStack& delimiters, size_t target_open, bool& target_closed)
+    {
+        if (delimiters.empty()) return;
+        const DelimiterFrame& top = delimiters.back();
+        if (top.opening == '(')
+        {
+            target_closed = top.position == target_open;
+            delimiters.pop();
+        }
+        else if (top.is_range && top.opening != '{')
+        {
+            delimiters.pop(); // (a..b) closing a range opened with '[' or ']'
+        }
+    }
+
+    void close_bracket(DelimiterStack& delimiters, size_t position)
+    {
+        if (!delimiters.empty())
+        {
+            const DelimiterFrame& top = delimiters.back();
+            if (top.opening == '[' || (top.is_range && (top.opening == '(' || top.opening == ']')))
+            {
+                delimiters.pop();
+                return;
+            }
+        }
+        delimiters.push({']', position}); // ]a..b] opens a range
+    }
+
+    void consume_delimiter(std::string_view text, size_t position,
+                           DelimiterStack& delimiters,
+                           size_t target_open, bool& target_closed)
+    {
+        const char current = text[position];
+        if (current == '.' && position + 1 < text.size() && text[position + 1] == '.')
+        {
+            if (!delimiters.empty()) delimiters.back().is_range = true;
+            return;
+        }
+        switch (current)
+        {
+            case '[':
+                if (!delimiters.empty() && delimiters.back().is_range && delimiters.back().opening != '{' &&
+                    ends_open_range_bound(text, position))
+                {
+                    delimiters.pop();
+                    return;
+                }
+                [[fallthrough]];
+            case '(':
+            case '{':
+                delimiters.push({current, position});
+                return;
+            case ')':
+                close_paren(delimiters, target_open, target_closed);
+                return;
+            case ']':
+                close_bracket(delimiters, position);
+                return;
+            case '}':
+                if (!delimiters.empty() && delimiters.back().opening == '{') delimiters.pop();
+                return;
+            default:
+                return;
+        }
+    }
+
+    [[nodiscard]] std::optional<size_t> find_last_top_level_char(std::string_view text, char target)
+    {
+        DelimiterStack delimiters;
+        bool in_string = false;
+        std::optional<size_t> last_position;
+        for (size_t position = 0; position < text.size(); ++position)
+        {
+            if (!in_string)
+            {
+                if (const auto end = comment_end(text, position))
+                {
+                    position = *end - 1;
+                    continue;
+                }
+            }
+            if (is_unescaped_quote(text, position))
+            {
+                in_string = !in_string;
+            }
+            else if (!in_string)
+            {
+                if (text[position] == target && delimiters.empty()) last_position = position;
+                bool target_closed = false;
+                consume_delimiter(text, position, delimiters, std::string_view::npos, target_closed);
+            }
+        }
+        return last_position;
+    }
+
+    // Position of the ')' closing the call at @p open, skipping strings, comments and FEEL ranges.
+    [[nodiscard]] std::optional<size_t> find_closing_paren(std::string_view text, size_t open)
+    {
+        DelimiterStack delimiters;
+        bool in_string = false;
+        for (size_t i = open; i < text.size(); ++i)
+        {
+            if (!in_string)
+            {
+                if (const auto end = comment_end(text, i))
+                {
+                    i = *end - 1;
+                    continue;
+                }
+            }
+            if (is_unescaped_quote(text, i))
+            {
+                in_string = !in_string;
+            }
+            else if (!in_string)
+            {
+                bool target_closed = false;
+                consume_delimiter(text, i, delimiters, open, target_closed);
+                if (target_closed) return i;
+            }
+        }
+        return std::nullopt;
+    }
+
+    // A standalone call handler applies only when its call is the whole expression (no trailing filter etc.).
+    [[nodiscard]] std::optional<size_t> whole_expression_call_paren(std::string_view expr, size_t lparen)
+    {
+        if (lparen == std::string_view::npos) return std::nullopt;
+        const auto rparen = find_closing_paren(expr, lparen);
+        if (!rparen.has_value() || !only_trailing_trivia(expr, *rparen + 1)) return std::nullopt;
+        return rparen;
     }
 
     std::optional<json> try_evaluate_sort_with_lambda_precedes(
@@ -176,11 +413,12 @@ namespace orion::bre::feel {
 
         const std::string expr(trimmed);
         size_t lparen = expr.find('(');
-        size_t rparen = expr.rfind(')');
-        if (lparen == std::string::npos || rparen == std::string::npos || rparen <= lparen)
+        const auto call_end = whole_expression_call_paren(expr, lparen);
+        if (!call_end.has_value())
         {
             return std::nullopt;
         }
+        const size_t rparen = *call_end;
 
         std::string args_str = expr.substr(lparen + 1, rparen - lparen - 1);
         auto args = split_top_level_arguments(args_str);
@@ -255,6 +493,10 @@ namespace orion::bre::feel {
                 }
                 return pred.get<bool>();
             }
+            catch (const std::bad_alloc&)
+            {
+                throw;
+            }
             catch (const std::exception&)
             {
                 invalid_comparator = true;
@@ -275,91 +517,55 @@ namespace orion::bre::feel {
         return result;
     }
 
-    std::optional<json> try_evaluate_list_filter_or_projection(
-        std::string_view expression,
+    [[nodiscard]] json project_property(const json& list, std::string_view property)
+    {
+        json out = json::array();
+        out.get_ref<json::array_t&>().reserve(list.size());
+        for (const auto& item : list)
+        {
+            const auto it = item.find(property); // end() for non-objects, which project as null
+            out.push_back(it != item.end() ? *it : json(nullptr));
+        }
+        return out;
+    }
+
+    // Filter: <listExpr>[<selector>]
+    std::optional<json> try_apply_trailing_selector(
+        std::string_view expr,
         const json& input,
         const EvaluationContext& eval_ctx)
     {
-        const std::string_view expr = trim_view(expression);
-
-        // Projection: <listExpr>.<property>
-        if (auto dot_pos = find_last_top_level_char(expr, '.'); dot_pos.has_value())
-        {
-            const size_t pos = dot_pos.value();
-            if (pos > 0 && pos + 1 < expr.size())
-            {
-                std::string base_expr = trim_copy(expr.substr(0, pos));
-                std::string prop_name = trim_copy(expr.substr(pos + 1));
-
-                if (!base_expr.empty() && !prop_name.empty())
-                {
-                    // Restrict projection interception to list-shaped bases (e.g. [..].y)
-                    // so numeric literals like -3.14 are not treated as property access.
-                    if (base_expr.back() != ']')
-                    {
-                        return std::nullopt;
-                    }
-
-                    json base_val = Evaluator::evaluate(base_expr, input, eval_ctx);
-                    if (base_val.is_array())
-                    {
-                        json out = json::array();
-                        for (const auto& item : base_val)
-                        {
-                            if (item.is_object())
-                            {
-                                if (auto it = item.find(prop_name); it != item.end())
-                                {
-                                    out.push_back(*it);
-                                }
-                                else
-                                {
-                                    out.push_back(nullptr);
-                                }
-                            }
-                            else
-                            {
-                                out.push_back(nullptr);
-                            }
-                        }
-                        return out;
-                    }
-                }
-            }
-        }
-
-        // Filter: <listExpr>[<predicate>]
-        size_t rbracket = expr.rfind(']');
-        if (rbracket == std::string::npos || rbracket != expr.size() - 1)
+        const auto last_significant = last_significant_position(expr);
+        if (!last_significant || expr[*last_significant] != ']')
         {
             return std::nullopt;
         }
+        const size_t rbracket = *last_significant;
 
-        auto lbracket_opt = find_last_top_level_char(expr, '[');
+        const auto lbracket_opt = find_last_top_level_char(expr, '[');
         if (!lbracket_opt.has_value())
         {
             return std::nullopt;
         }
 
-        size_t lbracket = lbracket_opt.value();
+        const size_t lbracket = lbracket_opt.value();
         if (lbracket == 0 || lbracket + 1 >= rbracket)
         {
             return std::nullopt;
         }
 
-        std::string base_expr = trim_copy(expr.substr(0, lbracket));
-        std::string selector_expr = trim_copy(expr.substr(lbracket + 1, rbracket - lbracket - 1));
+        const std::string_view base_expr = trim_view(expr.substr(0, lbracket));
+        const std::string_view selector_expr = trim_view(expr.substr(lbracket + 1, rbracket - lbracket - 1));
         if (base_expr.empty() || selector_expr.empty())
         {
             return std::nullopt;
         }
 
         json base_val = Evaluator::evaluate(base_expr, input, eval_ctx);
-        if (base_val.is_null() || !base_val.is_array())
+        if (base_val.is_null())
         {
             return json(nullptr);
         }
-
         // Parse the selector once and reuse the AST for every element. Calling
         // Evaluator::evaluate per item re-ran the lexer, the parser and the
         // string pre-passes for each element of the list.
@@ -371,57 +577,49 @@ namespace orion::bre::feel {
             const auto selector_tokens = selector_lexer.tokenize(selector_expr);
             selector_ast = selector_parser.parse(selector_tokens);
         }
+        catch (const std::bad_alloc&)
+        {
+            throw;
+        }
         catch (const std::exception&)
         {
             return std::nullopt; // Not something we can handle here
         }
 
-        json out = json::array();
-        json local_ctx = input.is_object() ? input : json::object();
-        std::vector<std::string> injected_keys;
+        return apply_list_selector(base_val, *selector_ast, input, eval_ctx);
+    }
 
-        for (const auto& item : base_val)
+    std::optional<json> try_evaluate_list_filter_or_projection(
+        std::string_view expression,
+        const json& input,
+        const EvaluationContext& eval_ctx)
+    {
+        const std::string_view expr = trim_view(expression);
+
+        // Projection: <listExpr>.<property>
+        if (const auto dot_pos = find_last_top_level_char(expr, '.');
+            dot_pos.has_value() && *dot_pos > 0 && *dot_pos + 1 < expr.size())
         {
-            // Undo the previous item's injections so its properties do not leak
-            // into the predicate evaluation of subsequent items.
-            for (const auto& key : injected_keys)
+            const std::string_view base_expr = trim_view(expr.substr(0, *dot_pos));
+            const std::string_view prop_name = trim_view(expr.substr(*dot_pos + 1));
+            if (!base_expr.empty() && !prop_name.empty())
             {
-                if (auto original = input.find(key); original != input.end())
+                // Restrict projection interception to list-shaped bases (e.g. [..].y)
+                // so numeric literals like -3.14 are not treated as property access.
+                if (base_expr.back() != ']')
                 {
-                    local_ctx[key] = *original;
+                    return std::nullopt;
                 }
-                else
-                {
-                    local_ctx.erase(key);
-                }
-            }
-            injected_keys.clear();
 
-            local_ctx["item"] = item;
-            if (item.is_object())
-            {
-                for (auto it = item.begin(); it != item.end(); ++it)
+                const json base_val = Evaluator::evaluate(base_expr, input, eval_ctx);
+                if (base_val.is_array())
                 {
-                    local_ctx[it.key()] = it.value();
-                    injected_keys.push_back(it.key());
+                    return project_property(base_val, prop_name);
                 }
-            }
-
-            try
-            {
-                json pred = selector_ast->evaluate(local_ctx, eval_ctx);
-                if (pred.is_boolean() && pred.get<bool>())
-                {
-                    out.push_back(item);
-                }
-            }
-            catch (const std::exception&)
-            {
-                // Missing properties or type errors in selector evaluate as non-match for filtering.
             }
         }
 
-        return out;
+        return try_apply_trailing_selector(expr, input, eval_ctx);
     }
 
     std::optional<json> try_evaluate_list_replace_match_overload(
@@ -438,11 +636,12 @@ namespace orion::bre::feel {
 
         const std::string expr(trimmed);
         size_t lparen = expr.find('(');
-        size_t rparen = expr.rfind(')');
-        if (lparen == std::string::npos || rparen == std::string::npos || rparen <= lparen)
+        const auto call_end = whole_expression_call_paren(expr, lparen);
+        if (!call_end.has_value())
         {
             return std::nullopt;
         }
+        const size_t rparen = *call_end;
 
         std::string args_str = expr.substr(lparen + 1, rparen - lparen - 1);
         auto args = split_top_level_arguments(args_str);
@@ -591,6 +790,10 @@ namespace orion::bre::feel {
 
             return ast->evaluate(input, eval_ctx);
         }
+        catch (const std::bad_alloc&)
+        {
+            throw;
+        }
         catch (const std::exception& e)
         {
             throw std::runtime_error(std::string("FEEL expression evaluation failed: ").append(expression) + " - " + e.what());
@@ -605,14 +808,14 @@ namespace orion::bre::feel {
         {
             return nullptr;
         }
-        if (!expr.empty() && expr.back() == ']')
+        if (const auto last = last_significant_position(expr); last.has_value() && expr[*last] == ']')
         {
             return nullptr;
         }
-        if (auto dot_pos = find_last_top_level_char(expr, '.');
-            dot_pos.has_value() && trim_view(expr.substr(0, dot_pos.value())).ends_with(']'))
+        if (auto dot_pos = find_last_top_level_char(expr, '.'); dot_pos.has_value())
         {
-            return nullptr;
+            const auto base_last = last_significant_position(expr.substr(0, dot_pos.value()));
+            if (base_last.has_value() && expr[*base_last] == ']') return nullptr;
         }
 
         try
@@ -627,6 +830,10 @@ namespace orion::bre::feel {
             }
             Parser parser;
             return parser.parse(tokens);
+        }
+        catch (const std::bad_alloc&)
+        {
+            throw;
         }
         catch (const std::exception&)
         {
