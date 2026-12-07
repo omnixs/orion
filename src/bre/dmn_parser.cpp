@@ -27,6 +27,7 @@
 #include <rapidxml/rapidxml.hpp>  // Use RapidXML instead of TinyXML2
 
 #include <algorithm>
+#include <optional>
 #include <string_view>
 #include <utility>
 
@@ -145,7 +146,8 @@ namespace orion::bre
 
     [[nodiscard]] static bool is_dmn_namespace(std::string_view uri)
     {
-        if (uri == "http://www.omg.org/spec/DMN/20151101") return true;
+        if (uri == "http://www.omg.org/spec/DMN/20151101" ||
+            uri == "http://www.omg.org/spec/DMN/20151101/dmn.xsd") return true;
         constexpr std::string_view http_prefix = "http://www.omg.org/spec/DMN/";
         constexpr std::string_view https_prefix = "https://www.omg.org/spec/DMN/";
         if (uri.starts_with(http_prefix)) uri.remove_prefix(http_prefix.size());
@@ -157,9 +159,8 @@ namespace orion::bre
         });
     }
 
-    [[nodiscard]] static bool is_dmn_element(rapidxml::xml_node<>* node)
+    [[nodiscard]] static std::optional<std::string_view> element_namespace(rapidxml::xml_node<>* node)
     {
-        if (node == nullptr || node->type() != rapidxml::node_element) return false;
         const std::string_view name(node->name(), node->name_size());
         const auto colon = name.find(':');
         const auto prefix = colon == std::string_view::npos ? std::string_view{} : name.substr(0, colon);
@@ -172,12 +173,29 @@ namespace orion::bre
                     attribute_name.starts_with("xmlns:") && attribute_name.substr(6) == prefix;
                 if (matches)
                 {
-                    const std::string_view uri(attribute->value(), attribute->value_size());
-                    return (prefix.empty() && uri.empty()) || is_dmn_namespace(uri);
+                    return std::string_view(attribute->value(), attribute->value_size());
                 }
             }
         }
-        return prefix.empty();
+        if (prefix.empty()) return std::string_view{};
+        return std::nullopt;
+    }
+
+    [[nodiscard]] static bool is_dmn_element(rapidxml::xml_node<>* node)
+    {
+        if (node == nullptr || node->type() != rapidxml::node_element) return false;
+        const auto uri = element_namespace(node);
+        if (!uri) return false;
+        if (uri->empty()) return true;
+        if (!is_dmn_namespace(*uri)) return false;
+
+        auto* root = node;
+        while (root->parent() != nullptr && root->parent()->type() == rapidxml::node_element)
+        {
+            root = root->parent();
+        }
+        const auto model_uri = element_namespace(root);
+        return model_uri && (model_uri->empty() || *uri == *model_uri);
     }
 
     [[nodiscard]] static std::string_view local_element_name(rapidxml::xml_node<>* node)
