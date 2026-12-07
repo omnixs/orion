@@ -143,10 +143,47 @@ namespace orion::bre
         return HitPolicy::FIRST; // Default fallback
     }
 
+    [[nodiscard]] static bool is_dmn_namespace(std::string_view uri)
+    {
+        if (uri == "http://www.omg.org/spec/DMN/20151101") return true;
+        constexpr std::string_view http_prefix = "http://www.omg.org/spec/DMN/";
+        constexpr std::string_view https_prefix = "https://www.omg.org/spec/DMN/";
+        if (uri.starts_with(http_prefix)) uri.remove_prefix(http_prefix.size());
+        else if (uri.starts_with(https_prefix)) uri.remove_prefix(https_prefix.size());
+        else return false;
+        if (uri.size() != 15 || !uri.ends_with("/MODEL/")) return false;
+        return std::ranges::all_of(uri.substr(0, 8), [](char character) {
+            return character >= '0' && character <= '9';
+        });
+    }
+
+    [[nodiscard]] static bool is_dmn_element(rapidxml::xml_node<>* node)
+    {
+        if (node == nullptr || node->type() != rapidxml::node_element) return false;
+        const std::string_view name(node->name(), node->name_size());
+        const auto colon = name.find(':');
+        const auto prefix = colon == std::string_view::npos ? std::string_view{} : name.substr(0, colon);
+        for (auto* current = node; current != nullptr; current = current->parent())
+        {
+            for (auto* attribute = current->first_attribute(); attribute != nullptr; attribute = attribute->next_attribute())
+            {
+                const std::string_view attribute_name(attribute->name(), attribute->name_size());
+                const bool matches = prefix.empty() ? attribute_name == "xmlns" :
+                    attribute_name.starts_with("xmlns:") && attribute_name.substr(6) == prefix;
+                if (matches)
+                {
+                    const std::string_view uri(attribute->value(), attribute->value_size());
+                    return (prefix.empty() && uri.empty()) || is_dmn_namespace(uri);
+                }
+            }
+        }
+        return prefix.empty();
+    }
+
     [[nodiscard]] static std::string_view local_element_name(rapidxml::xml_node<>* node)
     {
-        if (node == nullptr || node->name() == nullptr) return {};
-        const std::string_view name = node->name();
+        if (!is_dmn_element(node)) return {};
+        const std::string_view name(node->name(), node->name_size());
         const auto colon = name.find(':');
         return (colon == std::string_view::npos) ? name : name.substr(colon + 1);
     }
@@ -155,7 +192,11 @@ namespace orion::bre
     {
         for (; node != nullptr; node = node->next_sibling())
         {
-            if (local_element_name(node) == name) return node;
+            if (node->type() != rapidxml::node_element) continue;
+            const std::string_view qualified_name(node->name(), node->name_size());
+            const auto colon = qualified_name.find(':');
+            const auto local_name = colon == std::string_view::npos ? qualified_name : qualified_name.substr(colon + 1);
+            if (local_name == name && is_dmn_element(node)) return node;
         }
         return nullptr;
     }
@@ -229,8 +270,22 @@ namespace orion::bre
                 if (auto* a = ie->first_attribute("typeRef")) { ic.typeRef = a->value();
 }
                 auto* txt = first_named_child(ie, "text");
-                if ((txt != nullptr) && (txt->value() != nullptr)) { ic.label = txt->value();
-}
+                if ((txt != nullptr) && (txt->value() != nullptr))
+                {
+                    ic.label = txt->value();
+                    ic.inputExpression = txt->value();
+                    try
+                    {
+                        feel::Lexer lexer;
+                        auto tokens = lexer.tokenize(ic.inputExpression);
+                        feel::Parser parser;
+                        ic.inputExpression_ast = parser.parse(tokens);
+                    }
+                    catch (...)
+                    {
+                        ic.inputExpression_ast = nullptr;
+                    }
+                }
             }
             dt.inputs.push_back(std::move(ic));
         }
@@ -343,8 +398,8 @@ namespace orion::bre
         if (root == nullptr) { throw std::runtime_error("DMN: empty document");
 }
 
-           for (auto* bkm = first_named_child(root, "businessKnowledgeModel"); bkm != nullptr;
-               bkm = next_named_node(bkm->next_sibling(), "businessKnowledgeModel"))
+                for (auto* bkm = first_named_child(root, "businessKnowledgeModel"); bkm != nullptr;
+                         bkm = next_named_node(bkm->next_sibling(), "businessKnowledgeModel"))
         {
             std::string name;
             if (auto* a = bkm->first_attribute("name"))
@@ -367,7 +422,7 @@ namespace orion::bre
                 {
                     // Get formal parameters
                     for (auto* param = first_named_child(logic, "formalParameter"); param != nullptr;
-                        param = next_named_node(param->next_sibling(), "formalParameter"))
+                         param = next_named_node(param->next_sibling(), "formalParameter"))
                     {
                         if (auto* nameAttr = param->first_attribute("name"))
                         {
@@ -404,8 +459,8 @@ namespace orion::bre
         if (root == nullptr) return {};
 
         std::string result_type_ref;
-           for (auto* bkm = first_named_child(root, "businessKnowledgeModel"); bkm != nullptr;
-               bkm = next_named_node(bkm->next_sibling(), "businessKnowledgeModel"))
+                for (auto* bkm = first_named_child(root, "businessKnowledgeModel"); bkm != nullptr;
+                         bkm = next_named_node(bkm->next_sibling(), "businessKnowledgeModel"))
         {
             auto* name = bkm->first_attribute("name");
             if (name == nullptr || name->value() != bkm_name) continue;
@@ -420,8 +475,8 @@ namespace orion::bre
 
         std::string element_type_ref;
         bool is_collection = false;
-           for (auto* item = first_named_child(root, "itemDefinition"); item != nullptr;
-               item = next_named_node(item->next_sibling(), "itemDefinition"))
+                for (auto* item = first_named_child(root, "itemDefinition"); item != nullptr;
+                         item = next_named_node(item->next_sibling(), "itemDefinition"))
         {
             auto* name = item->first_attribute("name");
             if (name == nullptr || name->value() != result_type_ref) continue;
@@ -493,6 +548,7 @@ namespace orion::bre
 
             for (auto* item = expr_node->first_node(); item != nullptr; item = item->next_sibling())
             {
+                if (!is_dmn_element(item)) continue;
                 const std::string item_expr = boxed_expression_to_feel(item);
                 if (item_expr.empty()) return {};
                 if (!first) feel_list += ", ";
@@ -534,6 +590,7 @@ namespace orion::bre
             for (auto* child = entry->first_node(); child != nullptr; child = child->next_sibling())
             {
                 const std::string_view child_name = local_element_name(child);
+                if (child_name.empty()) continue;
                 if (child_name == "variable")
                 {
                     if (auto* name_attr = child->first_attribute("name"))
@@ -717,14 +774,8 @@ namespace orion::bre
             model.namespace_uri = ns_attr->value();
         }
 
-        // Helper lambda to match element names with or without namespace prefix
         auto matches_element = [](rapidxml::xml_node<>* node, const char* element_name) -> bool {
-            if (node == nullptr || node->name() == nullptr) return false;
-            std::string_view name = node->name();
-            // Match exact name or with any namespace prefix (e.g., "dmn:itemDefinition")
-            return name == element_name ||
-                   (name.find(':') != std::string_view::npos &&
-                    name.substr(name.find(':') + 1) == element_name);
+            return local_element_name(node) == element_name;
         };
 
         // Parse ItemDefinitions (custom data types) - must happen before decisions
@@ -826,15 +877,15 @@ namespace orion::bre
                     std::string feel_expr = "[";
                     bool first_row = true;
                     for (auto* row = first_named_child(relation_node, "row"); row;
-                        row = next_named_node(row->next_sibling(), "row"))
+                         row = next_named_node(row->next_sibling(), "row"))
                     {
                         if (!first_row) feel_expr += ", ";
                         first_row = false;
                         feel_expr += "{";
 
                         size_t col_idx = 0;
-                            for (auto* cell = first_named_child(row, "literalExpression"); cell;
-                                cell = next_named_node(cell->next_sibling(), "literalExpression"))
+                        for (auto* cell = first_named_child(row, "literalExpression"); cell;
+                             cell = next_named_node(cell->next_sibling(), "literalExpression"))
                         {
                             if (col_idx > 0) feel_expr += ", ";
                             auto* text = find_node(cell, "dmn:text", "text");
@@ -1107,7 +1158,7 @@ namespace orion::bre
                 std::string buffer(dmn_xml);
                 document.parse<0>(&buffer[0]);
                 auto* root = document.first_node();
-                 for (auto* node = first_named_child(root, "businessKnowledgeModel"); node != nullptr;
+                for (auto* node = first_named_child(root, "businessKnowledgeModel"); node != nullptr;
                      node = next_named_node(node->next_sibling(), "businessKnowledgeModel"))
                 {
                     const auto* name_attribute = node->first_attribute("name");
@@ -1171,8 +1222,8 @@ namespace orion::bre
             auto* root = doc.first_node();
             if (root == nullptr) throw std::runtime_error("DMN: empty document");
 
-              for (auto* node = first_named_child(root, "businessKnowledgeModel"); node != nullptr;
-                  node = next_named_node(node->next_sibling(), "businessKnowledgeModel"))
+            for (auto* node = first_named_child(root, "businessKnowledgeModel"); node != nullptr;
+                 node = next_named_node(node->next_sibling(), "businessKnowledgeModel"))
             {
                 auto* name = node->first_attribute("name");
                 if (name == nullptr) continue;

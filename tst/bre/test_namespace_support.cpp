@@ -3,6 +3,7 @@
 #include <orion/bre/bkm_manager.hpp>
 #include <orion/bre/business_knowledge_model.hpp>
 #include <orion/bre/dmn_parser.hpp>
+#include <orion/bre/feel/regex_cache.hpp>
 
 BOOST_AUTO_TEST_SUITE(namespace_support_tests)
 
@@ -146,9 +147,7 @@ BOOST_AUTO_TEST_CASE(test_prefixed_business_knowledge_model)
     BOOST_CHECK(engine.evaluate(nlohmann::json::object()).at("result") == 42);
 }
 
-BOOST_AUTO_TEST_CASE(test_mixed_prefix_business_knowledge_models)
-{
-    const std::string dmn_xml = R"(<definitions xmlns:dmn="https://www.omg.org/spec/DMN/20230324/MODEL/" xmlns:other="https://www.omg.org/spec/DMN/20230324/MODEL/" namespace="test">
+constexpr std::string_view mixed_prefix_bkm_xml = R"(<definitions xmlns:dmn="https://www.omg.org/spec/DMN/20230324/MODEL/" xmlns:other="https://www.omg.org/spec/DMN/20230324/MODEL/" namespace="test">
   <dmn:itemDefinition name="numbers" isCollection="true"><dmn:typeRef>number</dmn:typeRef></dmn:itemDefinition>
   <businessKnowledgeModel name="first"><encapsulatedLogic><literalExpression><text>1</text></literalExpression></encapsulatedLogic></businessKnowledgeModel>
   <dmn:businessKnowledgeModel name="combined"><dmn:encapsulatedLogic>
@@ -168,21 +167,31 @@ BOOST_AUTO_TEST_CASE(test_mixed_prefix_business_knowledge_models)
   <dmn:decision name="result"><dmn:literalExpression><dmn:text>first() + lookup(1) + boxed(2) + count(values()) + combined(1, 2, 3)</dmn:text></dmn:literalExpression></dmn:decision>
 </definitions>)";
 
-    const auto [name, parameters, expression] = orion::bre::parse_dmn_business_knowledge_model(dmn_xml, "combined");
+BOOST_AUTO_TEST_CASE(test_mixed_prefix_bkm_parameter_order)
+{
+  const auto [name, parameters, expression] = orion::bre::parse_dmn_business_knowledge_model(mixed_prefix_bkm_xml, "combined");
+  BOOST_CHECK_EQUAL(name, "combined");
+  BOOST_CHECK_EQUAL(expression, "a + b + c");
     BOOST_REQUIRE_EQUAL(parameters.size(), 3);
     BOOST_CHECK_EQUAL(parameters[0], "a");
     BOOST_CHECK_EQUAL(parameters[1], "b");
     BOOST_CHECK_EQUAL(parameters[2], "c");
+}
 
+BOOST_AUTO_TEST_CASE(test_mixed_prefix_bkm_result_metadata)
+{
     std::string error;
-    auto bkm = orion::bre::parse_business_knowledge_model(dmn_xml, "values", error);
+  auto bkm = orion::bre::parse_business_knowledge_model(mixed_prefix_bkm_xml, "values", error);
     BOOST_REQUIRE_MESSAGE(bkm != nullptr, error);
     BOOST_CHECK_EQUAL(bkm->result_type_ref, "numbers");
     BOOST_CHECK_EQUAL(bkm->result_element_type_ref, "number");
     BOOST_CHECK(bkm->result_is_collection);
+}
 
+BOOST_AUTO_TEST_CASE(test_mixed_prefix_bkm_evaluation)
+{
     orion::api::BusinessRulesEngine engine;
-    BOOST_REQUIRE(engine.load_dmn_model(dmn_xml).has_value());
+  BOOST_REQUIRE(engine.load_dmn_model(mixed_prefix_bkm_xml).has_value());
     BOOST_CHECK(engine.evaluate(nlohmann::json::object()).at("result") == 23);
 }
 
@@ -217,17 +226,81 @@ BOOST_AUTO_TEST_CASE(test_mixed_prefix_decisions_and_relations)
     BOOST_CHECK_EQUAL(table.rules[0].inputEntries[1], "2");
 }
 
+BOOST_AUTO_TEST_CASE(test_foreign_namespaces_do_not_override_decisions)
+{
+    const std::string dmn_xml = R"(<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" xmlns:dmn="https://www.omg.org/spec/DMN/20230324/MODEL/" xmlns:alias="https://www.omg.org/spec/DMN/20230324/MODEL/" xmlns:ext="urn:extension">
+  <ext:decision name="foreign"><ext:literalExpression><ext:text>0</ext:text></ext:literalExpression></ext:decision>
+  <dmn:decision xmlns:dmn="urn:extension" name="rebound"><dmn:literalExpression><dmn:text>0</dmn:text></dmn:literalExpression></dmn:decision>
+  <alias:decision name="result">
+    <ext:literalExpression><ext:text>1</ext:text></ext:literalExpression>
+    <literalExpression xmlns="urn:extension"><text>2</text></literalExpression>
+    <alias:literalExpression><ext:text>3</ext:text><alias:text>42</alias:text></alias:literalExpression>
+  </alias:decision>
+</definitions>)";
+
+    orion::bre::DmnParser parser;
+    const auto model = parser.parse(dmn_xml);
+    BOOST_REQUIRE_EQUAL(model.decisions.size(), 1);
+    BOOST_CHECK_EQUAL(model.decisions[0].name, "result");
+    BOOST_CHECK_EQUAL(model.decisions[0].expression, "42");
+}
+
+BOOST_AUTO_TEST_CASE(test_foreign_namespaces_do_not_override_bkm_parts)
+{
+    const std::string dmn_xml = R"(<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" xmlns:dmn="https://www.omg.org/spec/DMN/20230324/MODEL/" xmlns:ext="urn:extension">
+  <ext:businessKnowledgeModel name="increment"><ext:encapsulatedLogic><ext:literalExpression><ext:text>0</ext:text></ext:literalExpression></ext:encapsulatedLogic></ext:businessKnowledgeModel>
+  <businessKnowledgeModel name="increment"><encapsulatedLogic>
+    <ext:formalParameter name="wrong"/><dmn:formalParameter name="value"/>
+    <ext:literalExpression><ext:text>0</ext:text></ext:literalExpression>
+    <literalExpression><text>value + 1</text></literalExpression>
+  </encapsulatedLogic></businessKnowledgeModel>
+  <decision name="result"><literalExpression><text>increment(41)</text></literalExpression></decision>
+</definitions>)";
+
+    const auto [name, parameters, expression] = orion::bre::parse_dmn_business_knowledge_model(dmn_xml, "increment");
+    BOOST_CHECK_EQUAL(name, "increment");
+    BOOST_REQUIRE_EQUAL(parameters.size(), 1);
+    BOOST_CHECK_EQUAL(parameters[0], "value");
+    BOOST_CHECK_EQUAL(expression, "value + 1");
+    orion::api::BusinessRulesEngine engine;
+    BOOST_REQUIRE(engine.load_dmn_model(dmn_xml).has_value());
+    BOOST_CHECK(engine.evaluate(nlohmann::json::object()).at("result") == 42);
+}
+
+BOOST_AUTO_TEST_CASE(test_foreign_namespaces_in_item_definitions_and_contexts)
+{
+    const std::string dmn_xml = R"(<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" xmlns:ext="urn:extension">
+  <ext:itemDefinition name="ignored"><ext:typeRef>string</ext:typeRef></ext:itemDefinition>
+  <itemDefinition name="numberType"><ext:typeRef>string</ext:typeRef><typeRef>number</typeRef></itemDefinition>
+  <decision name="result"><context><contextEntry>
+    <ext:variable name="wrong"/><variable name="value"/><ext:literalExpression><ext:text>0</ext:text></ext:literalExpression>
+    <literalExpression><text>42</text></literalExpression>
+  </contextEntry></context></decision>
+</definitions>)";
+
+    orion::bre::DmnParser parser;
+    const auto model = parser.parse(dmn_xml);
+    BOOST_CHECK_EQUAL(model.item_definitions.size(), 1);
+    BOOST_CHECK_EQUAL(model.item_definitions.at("numberType").typeRef, "number");
+    BOOST_REQUIRE_EQUAL(model.decisions.size(), 1);
+    BOOST_CHECK_EQUAL(model.decisions[0].expression, "{\"value\": 42}");
+}
+
 BOOST_AUTO_TEST_CASE(test_prefixed_legacy_decision_parsers)
 {
     const std::string table_xml = R"(<dmn:definitions xmlns:dmn="https://www.omg.org/spec/DMN/20230324/MODEL/">
-  <dmn:decision name="table"><dmn:decisionTable><dmn:input><dmn:inputExpression><dmn:text>x</dmn:text></dmn:inputExpression></dmn:input>
-    <dmn:output/><dmn:rule><dmn:inputEntry><dmn:text>1</dmn:text></dmn:inputEntry><dmn:outputEntry><dmn:text>2</dmn:text></dmn:outputEntry></dmn:rule>
+  <dmn:decision name="table"><dmn:decisionTable><dmn:input><dmn:inputExpression><dmn:text>x + 1</dmn:text></dmn:inputExpression></dmn:input>
+    <dmn:output/><dmn:rule><dmn:inputEntry><dmn:text>2</dmn:text></dmn:inputEntry><dmn:outputEntry><dmn:text>42</dmn:text></dmn:outputEntry></dmn:rule>
   </dmn:decisionTable></dmn:decision></dmn:definitions>)";
     const auto table = orion::bre::parse_dmn_decision_table(table_xml);
     BOOST_REQUIRE_EQUAL(table.inputs.size(), 1);
     BOOST_REQUIRE_EQUAL(table.rules.size(), 1);
     BOOST_REQUIRE_EQUAL(table.rules[0].outputEntries.size(), 1);
-    BOOST_CHECK_EQUAL(table.rules[0].outputEntries[0], "2");
+    BOOST_CHECK_EQUAL(table.inputs[0].inputExpression, "x + 1");
+    BOOST_CHECK_EQUAL(table.rules[0].outputEntries[0], "42");
+    orion::bre::feel::RegexCache cache;
+    orion::bre::EvaluationContext context(cache);
+    BOOST_CHECK(table.evaluate({{"x", 1}}, context) == 42);
 
     const std::string literal_xml = R"(<dmn:definitions xmlns:dmn="https://www.omg.org/spec/DMN/20230324/MODEL/"><dmn:decision name="literal"><dmn:literalExpression><dmn:text>42</dmn:text></dmn:literalExpression></dmn:decision></dmn:definitions>)";
     const auto [name, expression] = orion::bre::parse_dmn_literal_decision(literal_xml);
