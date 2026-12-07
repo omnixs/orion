@@ -197,9 +197,9 @@ constexpr std::string_view mixed_prefix_bkm_xml = R"(<definitions xmlns:dmn="htt
 
 BOOST_AUTO_TEST_CASE(test_mixed_prefix_bkm_parameter_order)
 {
-  const auto [name, parameters, expression] = orion::bre::parse_dmn_business_knowledge_model(mixed_prefix_bkm_xml, "combined");
-  BOOST_CHECK_EQUAL(name, "combined");
-  BOOST_CHECK_EQUAL(expression, "a + b + c");
+    const auto [name, parameters, expression] = orion::bre::parse_dmn_business_knowledge_model(mixed_prefix_bkm_xml, "combined");
+    BOOST_CHECK_EQUAL(name, "combined");
+    BOOST_CHECK_EQUAL(expression, "a + b + c");
     BOOST_REQUIRE_EQUAL(parameters.size(), 3);
     BOOST_CHECK_EQUAL(parameters[0], "a");
     BOOST_CHECK_EQUAL(parameters[1], "b");
@@ -276,6 +276,42 @@ BOOST_AUTO_TEST_CASE(test_foreign_namespaces_do_not_override_decisions)
     orion::api::BusinessRulesEngine engine;
     BOOST_REQUIRE(engine.load_dmn_model(dmn_xml).has_value());
     BOOST_CHECK(engine.evaluate(nlohmann::json::object()).at("result") == 42);
+}
+
+BOOST_AUTO_TEST_CASE(test_empty_namespace_does_not_override_default_namespace)
+{
+    const std::string dmn_xml = R"(<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" namespace="test">
+  <decision xmlns="" name="ignored"><literalExpression><text>0</text></literalExpression></decision>
+  <decision name="result">
+    <literalExpression xmlns=""><text>12</text></literalExpression>
+    <literalExpression><text xmlns="">13</text><text>42</text></literalExpression>
+  </decision>
+</definitions>)";
+
+    orion::bre::DmnParser parser;
+    const auto model = parser.parse(dmn_xml);
+    BOOST_REQUIRE_EQUAL(model.decisions.size(), 1);
+    BOOST_CHECK_EQUAL(model.decisions[0].name, "result");
+    BOOST_CHECK_EQUAL(model.decisions[0].expression, "42");
+    orion::api::BusinessRulesEngine engine;
+    BOOST_REQUIRE(engine.load_dmn_model(dmn_xml).has_value());
+    BOOST_CHECK(engine.evaluate(nlohmann::json::object()).at("result") == 42);
+}
+
+BOOST_AUTO_TEST_CASE(test_empty_namespace_does_not_override_prefixed_namespace)
+{
+    const std::string dmn_xml = R"(<dmn:definitions xmlns:dmn="https://www.omg.org/spec/DMN/20230324/MODEL/" namespace="test">
+  <decision name="ignored"><literalExpression><text>0</text></literalExpression></decision>
+  <dmn:decision name="result"><literalExpression><text>12</text></literalExpression>
+    <dmn:literalExpression><text>13</text><dmn:text>42</dmn:text></dmn:literalExpression>
+  </dmn:decision>
+</dmn:definitions>)";
+
+    orion::bre::DmnParser parser;
+    const auto model = parser.parse(dmn_xml);
+    BOOST_REQUIRE_EQUAL(model.decisions.size(), 1);
+    BOOST_CHECK_EQUAL(model.decisions[0].name, "result");
+    BOOST_CHECK_EQUAL(model.decisions[0].expression, "42");
 }
 
 BOOST_AUTO_TEST_CASE(test_foreign_namespaces_do_not_override_bkm_parts)

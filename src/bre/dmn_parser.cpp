@@ -186,8 +186,7 @@ namespace orion::bre
         if (node == nullptr || node->type() != rapidxml::node_element) return false;
         const auto uri = element_namespace(node);
         if (!uri) return false;
-        if (uri->empty()) return true;
-        if (!is_dmn_namespace(*uri)) return false;
+        if (!uri->empty() && !is_dmn_namespace(*uri)) return false;
 
         auto* root = node;
         while (root->parent() != nullptr && root->parent()->type() == rapidxml::node_element)
@@ -416,8 +415,8 @@ namespace orion::bre
         if (root == nullptr) { throw std::runtime_error("DMN: empty document");
 }
 
-                for (auto* bkm = first_named_child(root, "businessKnowledgeModel"); bkm != nullptr;
-                         bkm = next_named_node(bkm->next_sibling(), "businessKnowledgeModel"))
+            for (auto* bkm = first_named_child(root, "businessKnowledgeModel"); bkm != nullptr;
+                 bkm = next_named_node(bkm->next_sibling(), "businessKnowledgeModel"))
         {
             std::string name;
             if (auto* a = bkm->first_attribute("name"))
@@ -477,8 +476,8 @@ namespace orion::bre
         if (root == nullptr) return {};
 
         std::string result_type_ref;
-                for (auto* bkm = first_named_child(root, "businessKnowledgeModel"); bkm != nullptr;
-                         bkm = next_named_node(bkm->next_sibling(), "businessKnowledgeModel"))
+            for (auto* bkm = first_named_child(root, "businessKnowledgeModel"); bkm != nullptr;
+                 bkm = next_named_node(bkm->next_sibling(), "businessKnowledgeModel"))
         {
             auto* name = bkm->first_attribute("name");
             if (name == nullptr || name->value() != bkm_name) continue;
@@ -493,8 +492,8 @@ namespace orion::bre
 
         std::string element_type_ref;
         bool is_collection = false;
-                for (auto* item = first_named_child(root, "itemDefinition"); item != nullptr;
-                         item = next_named_node(item->next_sibling(), "itemDefinition"))
+            for (auto* item = first_named_child(root, "itemDefinition"); item != nullptr;
+                 item = next_named_node(item->next_sibling(), "itemDefinition"))
         {
             auto* name = item->first_attribute("name");
             if (name == nullptr || name->value() != result_type_ref) continue;
