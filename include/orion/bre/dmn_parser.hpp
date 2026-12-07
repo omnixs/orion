@@ -55,6 +55,8 @@ namespace orion::bre
                                                      rapidxml::xml_node<char>* decision_node);
 
     private:
+        DecisionTable parse_decision_table_from_validated_node(rapidxml::xml_node<char>* table,
+                                                               rapidxml::xml_node<char>* decision_node);
         // Helper methods for parse_decision_table_from_node (refactored from 120-line function)
         void parse_input_clauses(rapidxml::xml_node<char>* table, DecisionTable& decision_table);
         void parse_output_clauses(rapidxml::xml_node<char>* table, DecisionTable& decision_table);

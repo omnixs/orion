@@ -209,7 +209,7 @@ BOOST_AUTO_TEST_CASE(test_mixed_prefix_bkm_parameter_order)
 BOOST_AUTO_TEST_CASE(test_mixed_prefix_bkm_result_metadata)
 {
     std::string error;
-  auto bkm = orion::bre::parse_business_knowledge_model(mixed_prefix_bkm_xml, "values", error);
+    auto bkm = orion::bre::parse_business_knowledge_model(mixed_prefix_bkm_xml, "values", error);
     BOOST_REQUIRE_MESSAGE(bkm != nullptr, error);
     BOOST_CHECK_EQUAL(bkm->result_type_ref, "numbers");
     BOOST_CHECK_EQUAL(bkm->result_element_type_ref, "number");
@@ -219,7 +219,7 @@ BOOST_AUTO_TEST_CASE(test_mixed_prefix_bkm_result_metadata)
 BOOST_AUTO_TEST_CASE(test_mixed_prefix_bkm_evaluation)
 {
     orion::api::BusinessRulesEngine engine;
-  BOOST_REQUIRE(engine.load_dmn_model(mixed_prefix_bkm_xml).has_value());
+    BOOST_REQUIRE(engine.load_dmn_model(mixed_prefix_bkm_xml).has_value());
     BOOST_CHECK(engine.evaluate(nlohmann::json::object()).at("result") == 23);
 }
 
@@ -252,6 +252,67 @@ BOOST_AUTO_TEST_CASE(test_mixed_prefix_decisions_and_relations)
     BOOST_REQUIRE_EQUAL(table.rules[0].inputEntries.size(), 2);
     BOOST_CHECK_EQUAL(table.rules[0].inputEntries[0], "1");
     BOOST_CHECK_EQUAL(table.rules[0].inputEntries[1], "2");
+}
+
+BOOST_AUTO_TEST_CASE(test_namespace_less_model_rejects_mixed_versions)
+{
+    const std::string dmn_xml = R"(<definitions xmlns:dmn="https://www.omg.org/spec/DMN/20230324/MODEL/" xmlns:old="http://www.omg.org/spec/DMN/20180521/MODEL/">
+  <businessKnowledgeModel name="function"><encapsulatedLogic><dmn:literalExpression><dmn:text>42</dmn:text></dmn:literalExpression></encapsulatedLogic></businessKnowledgeModel>
+  <decision name="result"><old:literalExpression><old:text>12</old:text></old:literalExpression>
+    <dmn:literalExpression><dmn:text>42</dmn:text></dmn:literalExpression></decision>
+</definitions>)";
+
+    orion::bre::DmnParser parser;
+    BOOST_CHECK_THROW(static_cast<void>(parser.parse(dmn_xml)), std::runtime_error);
+    BOOST_CHECK_THROW(static_cast<void>(orion::bre::parse_dmn_literal_decision(dmn_xml)), std::runtime_error);
+    BOOST_CHECK_THROW(static_cast<void>(orion::bre::parse_dmn_business_knowledge_model(dmn_xml, "function")), std::runtime_error);
+
+    std::string error;
+    BOOST_CHECK(orion::bre::parse_all_business_knowledge_models(dmn_xml, error).empty());
+    BOOST_CHECK_NE(error.find("multiple model namespaces"), std::string::npos);
+    orion::api::BusinessRulesEngine engine;
+    const auto result = engine.load_dmn_model(dmn_xml);
+    BOOST_REQUIRE(!result.has_value());
+    BOOST_CHECK_NE(result.error().find("multiple model namespaces"), std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(test_namespace_less_table_rejects_mixed_versions)
+{
+    const std::string dmn_xml = R"(<definitions xmlns:dmn="https://www.omg.org/spec/DMN/20230324/MODEL/" xmlns:old="http://www.omg.org/spec/DMN/20180521/MODEL/">
+  <decision name="result"><decisionTable><old:input/><dmn:input/></decisionTable></decision>
+</definitions>)";
+    BOOST_CHECK_EXCEPTION(static_cast<void>(orion::bre::parse_dmn_decision_table(dmn_xml)), std::runtime_error,
+        [](const std::runtime_error& error) {
+            return std::string_view(error.what()).find("multiple model namespaces") != std::string_view::npos;
+        });
+}
+
+BOOST_AUTO_TEST_CASE(test_namespace_less_model_rejects_rebound_prefix)
+{
+    const std::string dmn_xml = R"(<definitions xmlns:dmn="https://www.omg.org/spec/DMN/20230324/MODEL/">
+  <dmn:decision name="result">
+    <dmn:literalExpression xmlns:dmn="http://www.omg.org/spec/DMN/20180521/MODEL/"><dmn:text>12</dmn:text></dmn:literalExpression>
+    <dmn:literalExpression><dmn:text>42</dmn:text></dmn:literalExpression>
+  </dmn:decision>
+</definitions>)";
+
+    orion::api::BusinessRulesEngine engine;
+    const auto result = engine.load_dmn_model(dmn_xml);
+    BOOST_REQUIRE(!result.has_value());
+    BOOST_CHECK_NE(result.error().find("multiple model namespaces"), std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(test_namespace_less_model_ignores_unused_and_extension_namespaces)
+{
+    const std::string dmn_xml = R"(<definitions xmlns:dmn="https://www.omg.org/spec/DMN/20230324/MODEL/" xmlns:alias="https://www.omg.org/spec/DMN/20230324/MODEL/" xmlns:old="http://www.omg.org/spec/DMN/20180521/MODEL/" xmlns:ext="urn:extension">
+  <extensionElements><old:literalExpression><old:text>0</old:text></old:literalExpression></extensionElements>
+  <ext:payload><old:decision name="ignored"/></ext:payload>
+  <dmn:decision name="result"><literalExpression><alias:text>42</alias:text></literalExpression></dmn:decision>
+</definitions>)";
+
+    orion::api::BusinessRulesEngine engine;
+    BOOST_REQUIRE(engine.load_dmn_model(dmn_xml).has_value());
+    BOOST_CHECK(engine.evaluate(nlohmann::json::object()).at("result") == 42);
 }
 
 BOOST_AUTO_TEST_CASE(test_foreign_namespaces_do_not_override_decisions)

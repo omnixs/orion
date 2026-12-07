@@ -181,6 +181,54 @@ namespace orion::bre
         return std::nullopt;
     }
 
+    [[nodiscard]] static rapidxml::xml_node<>* model_root(rapidxml::xml_node<>* node)
+    {
+        while (node->parent() != nullptr && node->parent()->type() == rapidxml::node_element)
+        {
+            node = node->parent();
+        }
+        return node;
+    }
+
+    static bool validate_model_namespace_node(rapidxml::xml_node<>* node,
+                                              std::optional<std::string_view>& model_uri)
+    {
+        if (node->type() != rapidxml::node_element) return false;
+        const auto uri = element_namespace(node);
+        if (!uri || (!uri->empty() && !is_dmn_namespace(*uri))) return false;
+        if (!uri->empty())
+        {
+            if (model_uri && *model_uri != *uri)
+            {
+                throw std::runtime_error("DMN: multiple model namespaces in namespace-less definitions");
+            }
+            model_uri = *uri;
+        }
+        const std::string_view name(node->name(), node->name_size());
+        const auto colon = name.find(':');
+        const auto local_name = colon == std::string_view::npos ? name : name.substr(colon + 1);
+        return local_name != "extensionElements";
+    }
+
+    static void validate_model_namespaces(rapidxml::xml_node<>* root)
+    {
+        const auto root_uri = element_namespace(root);
+        if (!root_uri || !root_uri->empty()) return;
+
+        std::optional<std::string_view> model_uri;
+        auto* node = root->first_node();
+        while (node != nullptr)
+        {
+            if (validate_model_namespace_node(node, model_uri) && node->first_node() != nullptr)
+            {
+                node = node->first_node();
+                continue;
+            }
+            while (node != root && node->next_sibling() == nullptr) node = node->parent();
+            node = node == root ? nullptr : node->next_sibling();
+        }
+    }
+
     [[nodiscard]] static bool is_dmn_element(rapidxml::xml_node<>* node)
     {
         if (node == nullptr || node->type() != rapidxml::node_element) return false;
@@ -188,12 +236,7 @@ namespace orion::bre
         if (!uri) return false;
         if (!uri->empty() && !is_dmn_namespace(*uri)) return false;
 
-        auto* root = node;
-        while (root->parent() != nullptr && root->parent()->type() == rapidxml::node_element)
-        {
-            root = root->parent();
-        }
-        const auto model_uri = element_namespace(root);
+        const auto model_uri = element_namespace(model_root(node));
         return model_uri && (model_uri->empty() || *uri == *model_uri);
     }
 
@@ -231,6 +274,7 @@ namespace orion::bre
 
         auto* root = doc.first_node();
         if (root == nullptr) { throw std::runtime_error("DMN: empty document"); }
+        validate_model_namespaces(root);
 
         rapidxml::xml_node<>* dec = nullptr;
         rapidxml::xml_node<>* table = nullptr;
@@ -383,6 +427,7 @@ namespace orion::bre
         auto* root = doc.first_node();
         if (root == nullptr) { throw std::runtime_error("DMN: empty document");
 }
+        validate_model_namespaces(root);
         for (auto* dec = first_named_child(root, "decision"); dec != nullptr; dec = next_named_node(dec->next_sibling(), "decision"))
         {
             std::string dname;
@@ -412,11 +457,14 @@ namespace orion::bre
         doc.parse<0>(&buf[0]);
 
         auto* root = doc.first_node();
-        if (root == nullptr) { throw std::runtime_error("DMN: empty document");
-}
+        if (root == nullptr)
+        {
+            throw std::runtime_error("DMN: empty document");
+        }
+        validate_model_namespaces(root);
 
-            for (auto* bkm = first_named_child(root, "businessKnowledgeModel"); bkm != nullptr;
-                 bkm = next_named_node(bkm->next_sibling(), "businessKnowledgeModel"))
+        for (auto* bkm = first_named_child(root, "businessKnowledgeModel"); bkm != nullptr;
+             bkm = next_named_node(bkm->next_sibling(), "businessKnowledgeModel"))
         {
             std::string name;
             if (auto* a = bkm->first_attribute("name"))
@@ -476,8 +524,8 @@ namespace orion::bre
         if (root == nullptr) return {};
 
         std::string result_type_ref;
-            for (auto* bkm = first_named_child(root, "businessKnowledgeModel"); bkm != nullptr;
-                 bkm = next_named_node(bkm->next_sibling(), "businessKnowledgeModel"))
+        for (auto* bkm = first_named_child(root, "businessKnowledgeModel"); bkm != nullptr;
+             bkm = next_named_node(bkm->next_sibling(), "businessKnowledgeModel"))
         {
             auto* name = bkm->first_attribute("name");
             if (name == nullptr || name->value() != bkm_name) continue;
@@ -492,8 +540,8 @@ namespace orion::bre
 
         std::string element_type_ref;
         bool is_collection = false;
-            for (auto* item = first_named_child(root, "itemDefinition"); item != nullptr;
-                 item = next_named_node(item->next_sibling(), "itemDefinition"))
+        for (auto* item = first_named_child(root, "itemDefinition"); item != nullptr;
+             item = next_named_node(item->next_sibling(), "itemDefinition"))
         {
             auto* name = item->first_attribute("name");
             if (name == nullptr || name->value() != result_type_ref) continue;
@@ -782,6 +830,7 @@ namespace orion::bre
         {
             throw std::runtime_error("DMN: empty document");
         }
+        validate_model_namespaces(root);
 
         DmnModel model;
 
@@ -841,7 +890,7 @@ namespace orion::bre
             auto* decision_table = find_node(decision_node, "dmn:decisionTable", "decisionTable");
             if (decision_table != nullptr)
             {
-                decision.decisionTable = parse_decision_table_from_node(decision_table, decision_node);
+                decision.decisionTable = parse_decision_table_from_validated_node(decision_table, decision_node);
             }
 
             // Parse literal expression if present (try both prefixed and unprefixed)
@@ -1103,6 +1152,13 @@ namespace orion::bre
     }   DecisionTable DmnParser::parse_decision_table_from_node(rapidxml::xml_node<>* table,
                                                             rapidxml::xml_node<>* decision_node)
     {
+        validate_model_namespaces(model_root(decision_node));
+        return parse_decision_table_from_validated_node(table, decision_node);
+    }
+
+    DecisionTable DmnParser::parse_decision_table_from_validated_node(rapidxml::xml_node<>* table,
+                                                                      rapidxml::xml_node<>* decision_node)
+    {
         DecisionTable dt{};
         
         // Parse decision attributes
@@ -1238,6 +1294,7 @@ namespace orion::bre
             doc.parse<0>(&buffer[0]);
             auto* root = doc.first_node();
             if (root == nullptr) throw std::runtime_error("DMN: empty document");
+            validate_model_namespaces(root);
 
             for (auto* node = first_named_child(root, "businessKnowledgeModel"); node != nullptr;
                  node = next_named_node(node->next_sibling(), "businessKnowledgeModel"))
