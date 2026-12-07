@@ -143,6 +143,28 @@ namespace orion::bre
         return HitPolicy::FIRST; // Default fallback
     }
 
+    [[nodiscard]] static std::string_view local_element_name(rapidxml::xml_node<>* node)
+    {
+        if (node == nullptr || node->name() == nullptr) return {};
+        const std::string_view name = node->name();
+        const auto colon = name.find(':');
+        return (colon == std::string_view::npos) ? name : name.substr(colon + 1);
+    }
+
+    [[nodiscard]] static rapidxml::xml_node<>* next_named_node(rapidxml::xml_node<>* node, std::string_view name)
+    {
+        for (; node != nullptr; node = node->next_sibling())
+        {
+            if (local_element_name(node) == name) return node;
+        }
+        return nullptr;
+    }
+
+    [[nodiscard]] static rapidxml::xml_node<>* first_named_child(rapidxml::xml_node<>* parent, std::string_view name)
+    {
+        return parent == nullptr ? nullptr : next_named_node(parent->first_node(), name);
+    }
+
     DecisionTable parse_dmn_decision_table(std::string_view xml)
     {
         rapidxml::xml_document<> doc;
@@ -156,7 +178,7 @@ namespace orion::bre
         rapidxml::xml_node<>* table = nullptr;
         for (auto* n = root->first_node(); n != nullptr; n = n->next_sibling())
         {
-            if (std::string(n->name()) == "decision")
+            if (local_element_name(n) == "decision")
             {
                 dec = n;
                 break;
@@ -166,7 +188,7 @@ namespace orion::bre
         {
             for (auto* n = dec->first_node(); n != nullptr; n = n->next_sibling())
             {
-                if (std::string(n->name()) == "decisionTable")
+                if (local_element_name(n) == "decisionTable")
                 {
                     table = n;
                     break;
@@ -198,21 +220,21 @@ namespace orion::bre
 }
         }
 
-        for (auto* in = table->first_node("input"); in != nullptr; in = in->next_sibling("input"))
+        for (auto* in = first_named_child(table, "input"); in != nullptr; in = next_named_node(in->next_sibling(), "input"))
         {
             InputClause ic{};
-            auto* ie = in->first_node("inputExpression");
+            auto* ie = first_named_child(in, "inputExpression");
             if (ie != nullptr)
             {
                 if (auto* a = ie->first_attribute("typeRef")) { ic.typeRef = a->value();
 }
-                auto* txt = ie->first_node("text");
+                auto* txt = first_named_child(ie, "text");
                 if ((txt != nullptr) && (txt->value() != nullptr)) { ic.label = txt->value();
 }
             }
             dt.inputs.push_back(std::move(ic));
         }
-        for (auto* on = table->first_node("output"); on != nullptr; on = on->next_sibling("output"))
+        for (auto* on = first_named_child(table, "output"); on != nullptr; on = next_named_node(on->next_sibling(), "output"))
         {
             OutputClause oc{};
             if (auto* a = on->first_attribute("name")) { oc.label = a->value();
@@ -221,9 +243,9 @@ namespace orion::bre
 }
 
             // Parse output values (priorities for PRIORITY hit policy)
-            if (auto* outputValuesNode = on->first_node("outputValues"))
+            if (auto* outputValuesNode = first_named_child(on, "outputValues"))
             {
-                if (auto* textNode = outputValuesNode->first_node("text"))
+                if (auto* textNode = first_named_child(outputValuesNode, "text"))
                 {
                     if (textNode->value() != nullptr)
                     {
@@ -235,12 +257,12 @@ namespace orion::bre
 
             dt.outputs.push_back(std::move(oc));
         }
-        for (auto* rn = table->first_node("rule"); rn != nullptr; rn = rn->next_sibling("rule"))
+        for (auto* rn = first_named_child(table, "rule"); rn != nullptr; rn = next_named_node(rn->next_sibling(), "rule"))
         {
             Rule r{};
-            for (auto* ien = rn->first_node("inputEntry"); ien != nullptr; ien = ien->next_sibling("inputEntry"))
+            for (auto* ien = first_named_child(rn, "inputEntry"); ien != nullptr; ien = next_named_node(ien->next_sibling(), "inputEntry"))
             {
-                auto* txt = ien->first_node("text");
+                auto* txt = first_named_child(ien, "text");
                 string entry_text = (txt != nullptr) && (txt->value() != nullptr) ? txt->value() : "-";
                 
                 // Store original string
@@ -252,9 +274,9 @@ namespace orion::bre
             }
 
             // Handle multiple output entries for multi-output tables
-            for (auto* oen = rn->first_node("outputEntry"); oen != nullptr; oen = oen->next_sibling("outputEntry"))
+            for (auto* oen = first_named_child(rn, "outputEntry"); oen != nullptr; oen = next_named_node(oen->next_sibling(), "outputEntry"))
             {
-                auto* txt = oen->first_node("text");
+                auto* txt = first_named_child(oen, "text");
                 string output_text = (txt != nullptr) && (txt->value() != nullptr) ? txt->value() : "{}";
                 
                 // Store original string
@@ -267,10 +289,10 @@ namespace orion::bre
             // Fallback for single output entry (backward compatibility)
             if (r.outputEntries.empty())
             {
-                auto* oen = rn->first_node("outputEntry");
+                auto* oen = first_named_child(rn, "outputEntry");
                 if (oen != nullptr)
                 {
-                    auto* txt = oen->first_node("text");
+                    auto* txt = first_named_child(oen, "text");
                     r.outputEntry = (txt != nullptr) && (txt->value() != nullptr) ? txt->value() : "{}";
                 }
             }
@@ -289,7 +311,7 @@ namespace orion::bre
         auto* root = doc.first_node();
         if (root == nullptr) { throw std::runtime_error("DMN: empty document");
 }
-        for (auto* dec = root->first_node("decision"); dec != nullptr; dec = dec->next_sibling("decision"))
+        for (auto* dec = first_named_child(root, "decision"); dec != nullptr; dec = next_named_node(dec->next_sibling(), "decision"))
         {
             std::string dname;
             if (const auto* a = dec->first_attribute("name")) { dname = a->value();
@@ -297,9 +319,9 @@ namespace orion::bre
 }
             for (auto* child = dec->first_node(); child != nullptr; child = child->next_sibling())
             {
-                if (std::string(child->name()) == "literalExpression")
+                if (local_element_name(child) == "literalExpression")
                 {
-                    if (auto* txt = child->first_node("text"))
+                    if (auto* txt = first_named_child(child, "text"))
                     {
                         return {dname, (txt->value() != nullptr) ? std::string(txt->value()) : std::string()};
                     }
@@ -321,8 +343,8 @@ namespace orion::bre
         if (root == nullptr) { throw std::runtime_error("DMN: empty document");
 }
 
-        for (auto* bkm = root->first_node("businessKnowledgeModel"); bkm != nullptr; bkm = bkm->next_sibling(
-                 "businessKnowledgeModel"))
+           for (auto* bkm = first_named_child(root, "businessKnowledgeModel"); bkm != nullptr;
+               bkm = next_named_node(bkm->next_sibling(), "businessKnowledgeModel"))
         {
             std::string name;
             if (auto* a = bkm->first_attribute("name"))
@@ -340,12 +362,12 @@ namespace orion::bre
                 std::string expression;
 
                 // Find encapsulatedLogic
-                auto* logic = bkm->first_node("encapsulatedLogic");
+                auto* logic = first_named_child(bkm, "encapsulatedLogic");
                 if (logic != nullptr)
                 {
                     // Get formal parameters
-                    for (auto* param = logic->first_node("formalParameter"); param != nullptr; param = param->next_sibling(
-                             "formalParameter"))
+                    for (auto* param = first_named_child(logic, "formalParameter"); param != nullptr;
+                        param = next_named_node(param->next_sibling(), "formalParameter"))
                     {
                         if (auto* nameAttr = param->first_attribute("name"))
                         {
@@ -354,10 +376,10 @@ namespace orion::bre
                     }
 
                     // Get literal expression
-                    auto* litExpr = logic->first_node("literalExpression");
+                    auto* litExpr = first_named_child(logic, "literalExpression");
                     if (litExpr != nullptr)
                     {
-                        auto* txt = litExpr->first_node("text");
+                        auto* txt = first_named_child(litExpr, "text");
                         if ((txt != nullptr) && (txt->value() != nullptr))
                         {
                             expression = txt->value();
@@ -382,13 +404,13 @@ namespace orion::bre
         if (root == nullptr) return {};
 
         std::string result_type_ref;
-        for (auto* bkm = root->first_node("businessKnowledgeModel"); bkm != nullptr;
-             bkm = bkm->next_sibling("businessKnowledgeModel"))
+           for (auto* bkm = first_named_child(root, "businessKnowledgeModel"); bkm != nullptr;
+               bkm = next_named_node(bkm->next_sibling(), "businessKnowledgeModel"))
         {
             auto* name = bkm->first_attribute("name");
             if (name == nullptr || name->value() != bkm_name) continue;
-            auto* logic = bkm->first_node("encapsulatedLogic");
-            auto* expression = logic == nullptr ? nullptr : logic->first_node("literalExpression");
+            auto* logic = first_named_child(bkm, "encapsulatedLogic");
+            auto* expression = first_named_child(logic, "literalExpression");
             if (expression != nullptr && expression->first_attribute("typeRef") != nullptr)
             {
                 result_type_ref = expression->first_attribute("typeRef")->value();
@@ -398,14 +420,14 @@ namespace orion::bre
 
         std::string element_type_ref;
         bool is_collection = false;
-        for (auto* item = root->first_node("itemDefinition"); item != nullptr;
-             item = item->next_sibling("itemDefinition"))
+           for (auto* item = first_named_child(root, "itemDefinition"); item != nullptr;
+               item = next_named_node(item->next_sibling(), "itemDefinition"))
         {
             auto* name = item->first_attribute("name");
             if (name == nullptr || name->value() != result_type_ref) continue;
             auto* collection = item->first_attribute("isCollection");
             is_collection = collection != nullptr && std::string(collection->value()) == "true";
-            auto* type = item->first_node("typeRef");
+            auto* type = first_named_child(item, "typeRef");
             if (type != nullptr) element_type_ref = type->value();
             if (!is_collection && !element_type_ref.empty()) result_type_ref = element_type_ref;
             break;
@@ -414,23 +436,9 @@ namespace orion::bre
     }
 
     // Helper to find XML node with or without namespace prefix
-    static rapidxml::xml_node<>* find_node(rapidxml::xml_node<>* parent, const char* name_with_prefix, const char* name_without_prefix)
+    static rapidxml::xml_node<>* find_node(rapidxml::xml_node<>* parent, const char*, const char* name_without_prefix)
     {
-        auto* node = parent->first_node(name_with_prefix);
-        if (node == nullptr)
-        {
-            node = parent->first_node(name_without_prefix);
-        }
-        return node;
-    }
-
-    // Helper to get an element name without its XML namespace prefix
-    [[nodiscard]] static std::string_view local_element_name(rapidxml::xml_node<>* node)
-    {
-        if (node == nullptr || node->name() == nullptr) return {};
-        const std::string_view name = node->name();
-        const auto colon = name.find(':');
-        return (colon == std::string_view::npos) ? name : name.substr(colon + 1);
+        return first_named_child(parent, name_without_prefix);
     }
 
     // Helper to render a context entry name as a quoted FEEL string key
@@ -746,8 +754,7 @@ namespace orion::bre
             }
         }
 
-        // Parse all decisions in the model (handle both with and without dmn: namespace prefix)
-        // Try prefixed first, then unprefixed (for DMN files with default namespace)
+        // Parse all decisions in the model
         auto* decision_node = find_node(root, "dmn:decision", "decision");
         while (decision_node != nullptr)
         {
@@ -808,32 +815,26 @@ namespace orion::bre
                 {
                     // Collect column names
                     std::vector<std::string> column_names;
-                    for (auto* col = relation_node->first_node("column"); col; col = col->next_sibling("column"))
+                    for (auto* col = first_named_child(relation_node, "column"); col;
+                         col = next_named_node(col->next_sibling(), "column"))
                     {
                         if (auto* name_attr = col->first_attribute("name"))
                             column_names.emplace_back(name_attr->value());
-                    }
-                    // Also try dmn:column prefix
-                    if (column_names.empty())
-                    {
-                        for (auto* col = relation_node->first_node("dmn:column"); col; col = col->next_sibling("dmn:column"))
-                        {
-                            if (auto* name_attr = col->first_attribute("name"))
-                                column_names.emplace_back(name_attr->value());
-                        }
                     }
 
                     // Build FEEL expression: [{col1: val1, col2: val2}, ...]
                     std::string feel_expr = "[";
                     bool first_row = true;
-                    for (auto* row = relation_node->first_node("row"); row; row = row->next_sibling("row"))
+                    for (auto* row = first_named_child(relation_node, "row"); row;
+                        row = next_named_node(row->next_sibling(), "row"))
                     {
                         if (!first_row) feel_expr += ", ";
                         first_row = false;
                         feel_expr += "{";
 
                         size_t col_idx = 0;
-                        for (auto* cell = row->first_node("literalExpression"); cell; cell = cell->next_sibling("literalExpression"))
+                            for (auto* cell = first_named_child(row, "literalExpression"); cell;
+                                cell = next_named_node(cell->next_sibling(), "literalExpression"))
                         {
                             if (col_idx > 0) feel_expr += ", ";
                             auto* text = find_node(cell, "dmn:text", "text");
@@ -842,54 +843,7 @@ namespace orion::bre
                                 feel_expr += column_names[col_idx] + ": " + cell_text;
                             col_idx++;
                         }
-                        // Also try dmn:literalExpression prefix
-                        if (col_idx == 0)
-                        {
-                            for (auto* cell = row->first_node("dmn:literalExpression"); cell; cell = cell->next_sibling("dmn:literalExpression"))
-                            {
-                                if (col_idx > 0) feel_expr += ", ";
-                                auto* text = find_node(cell, "dmn:text", "text");
-                                std::string cell_text = (text && text->value()) ? text->value() : "null";
-                                if (col_idx < column_names.size())
-                                    feel_expr += column_names[col_idx] + ": " + cell_text;
-                                col_idx++;
-                            }
-                        }
                         feel_expr += "}";
-                    }
-                    // Also try dmn:row prefix
-                    if (first_row)
-                    {
-                        for (auto* row = relation_node->first_node("dmn:row"); row; row = row->next_sibling("dmn:row"))
-                        {
-                            if (!first_row) feel_expr += ", ";
-                            first_row = false;
-                            feel_expr += "{";
-
-                            size_t col_idx = 0;
-                            for (auto* cell = row->first_node("literalExpression"); cell; cell = cell->next_sibling("literalExpression"))
-                            {
-                                if (col_idx > 0) feel_expr += ", ";
-                                auto* text = find_node(cell, "dmn:text", "text");
-                                std::string cell_text = (text && text->value()) ? text->value() : "null";
-                                if (col_idx < column_names.size())
-                                    feel_expr += column_names[col_idx] + ": " + cell_text;
-                                col_idx++;
-                            }
-                            if (col_idx == 0)
-                            {
-                                for (auto* cell = row->first_node("dmn:literalExpression"); cell; cell = cell->next_sibling("dmn:literalExpression"))
-                                {
-                                    if (col_idx > 0) feel_expr += ", ";
-                                    auto* text = find_node(cell, "dmn:text", "text");
-                                    std::string cell_text = (text && text->value()) ? text->value() : "null";
-                                    if (col_idx < column_names.size())
-                                        feel_expr += column_names[col_idx] + ": " + cell_text;
-                                    col_idx++;
-                                }
-                            }
-                            feel_expr += "}";
-                        }
                     }
                     feel_expr += "]";
                     decision.expression = feel_expr;
@@ -939,24 +893,12 @@ namespace orion::bre
                 
                 decision.informationRequirements.push_back(std::move(requirement));
                 
-                // Move to next informationRequirement sibling
-                auto* next = info_req->next_sibling("dmn:informationRequirement");
-                if (next == nullptr)
-                {
-                    next = info_req->next_sibling("informationRequirement");
-                }
-                info_req = next;
+                info_req = next_named_node(info_req->next_sibling(), "informationRequirement");
             }
 
             model.decisions.push_back(std::move(decision));
             
-            // Move to next decision sibling
-            auto* next_decision = decision_node->next_sibling("dmn:decision");
-            if (next_decision == nullptr)
-            {
-                next_decision = decision_node->next_sibling("decision");
-            }
-            decision_node = next_decision;
+            decision_node = next_named_node(decision_node->next_sibling(), "decision");
         }
 
         return model;
@@ -1004,13 +946,7 @@ namespace orion::bre
             }
             decision_table.inputs.push_back(std::move(ic));
             
-            // Move to next input sibling
-            auto* next = in->next_sibling("dmn:input");
-            if (next == nullptr)
-            {
-                next = in->next_sibling("input");
-            }
-            in = next;
+            in = next_named_node(in->next_sibling(), "input");
         }
     }   // Helper: Parse output clauses from decision table XML (including output values for PRIORITY)
     void DmnParser::parse_output_clauses(rapidxml::xml_node<>* table, DecisionTable& decision_table)
@@ -1038,13 +974,7 @@ namespace orion::bre
 
             decision_table.outputs.push_back(std::move(oc));
             
-            // Move to next output sibling
-            auto* next = on->next_sibling("dmn:output");
-            if (next == nullptr)
-            {
-                next = on->next_sibling("output");
-            }
-            on = next;
+            on = next_named_node(on->next_sibling(), "output");
         }
     }   // Helper: Parse rules from decision table XML
     void DmnParser::parse_rules(rapidxml::xml_node<>* table, DecisionTable& decision_table)
@@ -1068,13 +998,7 @@ namespace orion::bre
                 r.inputEntries_ast.push_back(tryParseExpressionToAST(entry_text));
                 r.inputEntries_compiled.push_back(r.inputEntries_ast.back() ? std::nullopt : feel::CompiledUnaryTests::compile(entry_text));
                 
-                // Move to next inputEntry sibling
-                auto* next = ien->next_sibling("dmn:inputEntry");
-                if (next == nullptr)
-                {
-                    next = ien->next_sibling("inputEntry");
-                }
-                ien = next;
+                ien = next_named_node(ien->next_sibling(), "inputEntry");
             }
 
             // Handle multiple output entries for multi-output tables
@@ -1090,13 +1014,7 @@ namespace orion::bre
                 // Parse output entry as FEEL expression (for proper type evaluation)
                 r.outputEntries_ast.push_back(tryParseExpressionToAST(output_text));
                 
-                // Move to next outputEntry sibling
-                auto* next_oe = oen->next_sibling("dmn:outputEntry");
-                if (next_oe == nullptr)
-                {
-                    next_oe = oen->next_sibling("outputEntry");
-                }
-                oen = next_oe;
+                oen = next_named_node(oen->next_sibling(), "outputEntry");
             }
 
             // Fallback for single output entry (backward compatibility)
@@ -1112,13 +1030,7 @@ namespace orion::bre
 
             decision_table.rules.push_back(std::move(r));
             
-            // Move to next rule sibling
-            auto* next = rn->next_sibling("dmn:rule");
-            if (next == nullptr)
-            {
-                next = rn->next_sibling("rule");
-            }
-            rn = next;
+            rn = next_named_node(rn->next_sibling(), "rule");
         }
     }   DecisionTable DmnParser::parse_decision_table_from_node(rapidxml::xml_node<>* table,
                                                             rapidxml::xml_node<>* decision_node)
@@ -1195,14 +1107,14 @@ namespace orion::bre
                 std::string buffer(dmn_xml);
                 document.parse<0>(&buffer[0]);
                 auto* root = document.first_node();
-                for (auto* node = root->first_node("businessKnowledgeModel"); node != nullptr;
-                     node = node->next_sibling("businessKnowledgeModel"))
+                 for (auto* node = first_named_child(root, "businessKnowledgeModel"); node != nullptr;
+                     node = next_named_node(node->next_sibling(), "businessKnowledgeModel"))
                 {
                     const auto* name_attribute = node->first_attribute("name");
                     if (name_attribute == nullptr || name != name_attribute->value()) continue;
 
-                    auto* logic = node->first_node("encapsulatedLogic");
-                    auto* table = logic == nullptr ? nullptr : logic->first_node("decisionTable");
+                    auto* logic = first_named_child(node, "encapsulatedLogic");
+                    auto* table = first_named_child(logic, "decisionTable");
                     if (table != nullptr)
                     {
                         DmnParser parser;
@@ -1211,7 +1123,7 @@ namespace orion::bre
                     }
                     else
                     {
-                        auto* context = logic == nullptr ? nullptr : logic->first_node("context");
+                        auto* context = first_named_child(logic, "context");
                         if (context != nullptr)
                         {
                             bkm->expression_text = boxed_context_to_feel(context);
@@ -1259,8 +1171,8 @@ namespace orion::bre
             auto* root = doc.first_node();
             if (root == nullptr) throw std::runtime_error("DMN: empty document");
 
-            for (auto* node = root->first_node("businessKnowledgeModel"); node != nullptr;
-                 node = node->next_sibling("businessKnowledgeModel"))
+              for (auto* node = first_named_child(root, "businessKnowledgeModel"); node != nullptr;
+                  node = next_named_node(node->next_sibling(), "businessKnowledgeModel"))
             {
                 auto* name = node->first_attribute("name");
                 if (name == nullptr) continue;
