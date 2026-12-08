@@ -20,6 +20,7 @@
 #include <orion/api/logger.hpp>
 #include <orion/bre/bkm_manager.hpp>
 #include <orion/bre/feel/evaluator.hpp>
+#include "failure_path.hpp"
 #include "orion/bre/contract_violation.hpp"
 #include <new>
 

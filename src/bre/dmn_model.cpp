@@ -23,6 +23,7 @@
 #include <orion/bre/feel/lexer.hpp>
 #include <orion/bre/feel/parser.hpp>
 #include <orion/bre/feel/evaluator.hpp>
+#include "failure_path.hpp"
 #include <algorithm>
 #include <stdexcept>
 #include <iostream>

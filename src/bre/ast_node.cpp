@@ -18,7 +18,7 @@
 
 #include "orion/bre/ast_node.hpp"
 #include <orion/bre/business_knowledge_model.hpp>
-#include <orion/bre/feel/evaluator.hpp>
+#include "failure_path.hpp"
 #include <orion/bre/feel/functions.hpp>
 #include <orion/bre/feel/parameter_binder.hpp>
 #include <orion/bre/feel/types.hpp>

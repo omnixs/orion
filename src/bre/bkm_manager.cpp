@@ -21,6 +21,7 @@
 #include <orion/bre/dmn_parser.hpp>
 #include <orion/bre/feel/expr.hpp>
 #include <orion/bre/feel/evaluator.hpp>
+#include "failure_path.hpp"
 #include <orion/bre/contract_violation.hpp>
 #include "../common/util.hpp"  // Reuse existing utility functions
 #include "feel/util_internal.hpp"
@@ -251,15 +252,22 @@ namespace orion::bre
     }
 
     // First function call of an expression, e.g. PMT(Loan.amount, Loan.rate, Loan.term) in PMT(...)+fee
-    // (CTRE compile-time regex)
+    // (CTRE compile-time regex). Two guards keep the scan linear:
+    // - The repeats are possessive: a greedy [^)]* followed by \s*\) makes CTRE recurse once per argument
+    //   character, overflowing the stack on a long list literal. Same matches, because [^)]* always stopped
+    //   at the first ')' and the trailing \s* matched nothing.
+    // - A call ends in ')', so text after the last ')' cannot start a match. Cutting there keeps an unclosed
+    //   "f(f(f(..." from rescanning the rest of the text for every '('. Same first match.
     static auto find_function_call(std::string_view expression)
     {
-        return ctre::search<R"(\b([A-Za-z][A-Za-z0-9_]*)\s*\(\s*([^)]*)\s*\))">(expression);
+        const std::size_t last_close = expression.rfind(')');
+        const std::size_t scanned = last_close == std::string_view::npos ? 0 : last_close + 1;
+        return ctre::search<R"(\b([A-Za-z][A-Za-z0-9_]*)\s*\(\s*+([^)]*+)\))">(expression.substr(0, scanned));
     }
 
     bool needs_bkm_text_path(std::string_view expression)
     {
-        if (feel::Evaluator::needs_text_path(expression))
+        if (feel::needs_text_path(expression))
         {
             return true;
         }

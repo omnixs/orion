@@ -19,11 +19,11 @@
 #include <orion/bre/dmn_parser.hpp>
 #include <orion/api/logger.hpp>
 #include <orion/bre/business_knowledge_model.hpp>
-#include <orion/bre/bkm_manager.hpp>
 #include "orion/bre/contract_violation.hpp"
 #include <orion/bre/feel/lexer.hpp>
 #include <orion/bre/feel/parser.hpp>
 #include <orion/bre/feel/evaluator.hpp>
+#include "failure_path.hpp"
 #include <orion/bre/type_validator.hpp>
 #include <rapidxml/rapidxml.hpp>  // Use RapidXML instead of TinyXML2
 

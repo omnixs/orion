@@ -33,6 +33,7 @@
 #include <algorithm>
 #include <orion/bre/bkm_manager.hpp>
 #include <orion/bre/feel/evaluator.hpp>
+#include "bre/failure_path.hpp"
 #include <orion/bre/feel/lexer.hpp>
 #include <orion/bre/feel/parser.hpp>
 #include <orion/bre/ast_node.hpp>

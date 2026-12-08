@@ -17,6 +17,7 @@
  */
 
 #include <orion/bre/feel/evaluator.hpp>
+#include "bre/failure_path.hpp"
 #include <orion/bre/feel/regex_cache.hpp>
 #include <orion/api/logger.hpp>
 #include <orion/bre/feel/lexer.hpp>
@@ -882,7 +883,7 @@ namespace orion::bre::feel {
     }
     } // namespace
 
-    bool Evaluator::needs_text_path(std::string_view expression)
+    bool needs_text_path(std::string_view expression)
     {
         return is_handled_on_text(expression) || expression.contains("function");
     }
