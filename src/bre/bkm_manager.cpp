@@ -29,6 +29,7 @@
 #include <stdexcept>
 #include <algorithm>
 #include <array>
+#include <new>
 #include <string_view>
 
 using json = nlohmann::json;
@@ -45,6 +46,7 @@ namespace orion::bre
 
     bool BKMManager::load_bkm_from_dmn(std::string_view dmn_xml, string& error_message, std::string_view bkm_name)
     {
+        error_message.clear();
         if (dmn_xml.empty()) [[unlikely]]
         {
             error_message = "DMN XML cannot be empty";
@@ -56,6 +58,7 @@ namespace orion::bre
             if (bkm_name.empty())
             {
                 auto bkms = parse_all_business_knowledge_models(dmn_xml, error_message);
+                if (!error_message.empty() && bkms.empty()) return false;
                 for (auto& bkm : bkms)
                 {
                     add_bkm(std::move(bkm));
@@ -71,13 +74,19 @@ namespace orion::bre
             }
         return false;
     }
-    catch (const exception& e)
-    {
-        error_message = e.what();
-        error("BKM Manager: Exception loading BKM: {}", error_message);
-        return false;
+            catch (const std::bad_alloc&)
+            {
+            throw;
+            }
+            catch (const exception& e)
+            {
+            error_message = e.what();
+                error("BKM Manager: Exception loading BKM: {}", error_message);
+                return false;
+            }
     }
-}   void BKMManager::add_bkm(std::unique_ptr<BusinessKnowledgeModel> bkm)
+
+    void BKMManager::add_bkm(std::unique_ptr<BusinessKnowledgeModel> bkm)
     {
         if (!bkm) [[unlikely]]
         {
@@ -89,8 +98,27 @@ namespace orion::bre
         }
         const BusinessKnowledgeModel* const raw = bkm.get();
         std::string name = bkm->name;
-        bkms_.insert_or_assign(name, std::move(bkm));
-        bkm_map_.insert_or_assign(std::move(name), raw);
+        const auto previous = bkm_map_.find(name);
+        const bool replacing = previous != bkm_map_.end();
+        const BusinessKnowledgeModel* const previous_raw = replacing ? previous->second : nullptr;
+
+        bkm_map_.insert_or_assign(name, raw);
+        try
+        {
+            bkms_.insert_or_assign(name, std::move(bkm));
+        }
+        catch (...)
+        {
+            if (replacing)
+            {
+                bkm_map_.insert_or_assign(name, previous_raw);
+            }
+            else
+            {
+                bkm_map_.erase(name);
+            }
+            throw;
+        }
     }
 
     json BKMManager::invoke_bkm(std::string_view bkm_name,

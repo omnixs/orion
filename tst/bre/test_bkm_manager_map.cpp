@@ -92,4 +92,39 @@ BOOST_AUTO_TEST_CASE(engine_reload_and_clear_use_current_models)
     BOOST_CHECK(engine.evaluate(nlohmann::json::object()).at("result").is_null());
 }
 
+BOOST_AUTO_TEST_CASE(engine_reports_bkm_parse_failures)
+{
+    const std::string model = R"(<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" namespace="test">
+  <businessKnowledgeModel name="invalid"><encapsulatedLogic/></businessKnowledgeModel>
+</definitions>)";
+
+    orion::api::BusinessRulesEngine engine;
+    const auto loaded = engine.load_dmn_model(model);
+    BOOST_CHECK(!loaded.has_value());
+    BOOST_CHECK(engine.get_business_knowledge_model_names().empty());
+}
+
+BOOST_AUTO_TEST_CASE(decision_table_call_bounds_can_read_outer_inputs_in_a_bkm)
+{
+    const std::string model = R"(<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" namespace="test">
+  <businessKnowledgeModel name="threshold">
+    <encapsulatedLogic><formalParameter name="value"/>
+      <literalExpression><text>value + surcharge</text></literalExpression>
+    </encapsulatedLogic>
+  </businessKnowledgeModel>
+  <decision name="result">
+    <decisionTable hitPolicy="FIRST">
+      <input><inputExpression typeRef="number"><text>candidate</text></inputExpression></input>
+      <output name="result" typeRef="string"/>
+      <rule><inputEntry><text>&lt;= threshold(1)</text></inputEntry><outputEntry><text>"matched"</text></outputEntry></rule>
+      <rule><inputEntry><text>-</text></inputEntry><outputEntry><text>"not matched"</text></outputEntry></rule>
+    </decisionTable>
+  </decision>
+</definitions>)";
+
+    orion::api::BusinessRulesEngine engine;
+    BOOST_REQUIRE(engine.load_dmn_model(model).has_value());
+    BOOST_CHECK_EQUAL(engine.evaluate(nlohmann::json{{"candidate", 6}, {"surcharge", 5}}).at("result"), "matched");
+}
+
 BOOST_AUTO_TEST_SUITE_END()

@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <charconv>
 #include <iostream>
+#include <new>
 #include "common/util.hpp" // added for orion::common::trim, split
 
 namespace orion::bre::feel {
@@ -413,6 +414,10 @@ namespace orion::bre::feel {
                 Parser parser;
                 return parser.parse(tokens);
             }
+            catch (const std::bad_alloc&)
+            {
+                throw;
+            }
             catch (const std::exception&)
             {
                 return nullptr;
@@ -507,15 +512,16 @@ namespace orion::bre::feel {
     namespace
     {
         // Text of an evaluated bound; function calls run against an empty scope with the caller's context.
-        std::string evaluate_bound_text(const std::string& text, const ASTNode* ast, const EvaluationContext& eval_ctx)
+        std::string evaluate_bound_text(const std::string& text, const ASTNode* ast,
+                                        const EvaluationContext* eval_ctx, const nlohmann::json& input)
         {
             if (ast == nullptr) return text;
-            return feel_result_text(ast->evaluate(nlohmann::json::object(), eval_ctx));
+            return feel_result_text(ast->evaluate(input, *eval_ctx));
         }
     } // namespace
 
     bool CompiledUnaryTests::item_matches(const Item& item, const UnaryCandidate& candidate,
-                                          const EvaluationContext& eval_ctx)
+                                          const EvaluationContext* eval_ctx, const nlohmann::json& input)
     {
         if (const auto* lit = std::get_if<Literal>(&item))
         {
@@ -539,7 +545,8 @@ namespace orion::bre::feel {
 
         if (const auto* comparison = std::get_if<Comparison>(&item))
         {
-            const std::string rhs = evaluate_bound_text(comparison->rhs.text, comparison->rhs.ast.get(), eval_ctx);
+            const std::string rhs =
+                evaluate_bound_text(comparison->rhs.text, comparison->rhs.ast.get(), eval_ctx, input);
             const int result = cmp_evaluated(lhs, rhs);
             switch (comparison->op)
             {
@@ -553,9 +560,9 @@ namespace orion::bre::feel {
         }
 
         const auto& range = std::get<Range>(item);
-        const std::string lower = evaluate_bound_text(range.lower.text, range.lower.ast.get(), eval_ctx);
+        const std::string lower = evaluate_bound_text(range.lower.text, range.lower.ast.get(), eval_ctx, input);
         const int cmp_lower = cmp_evaluated(lhs, lower);
-        const std::string upper = evaluate_bound_text(range.upper.text, range.upper.ast.get(), eval_ctx);
+        const std::string upper = evaluate_bound_text(range.upper.text, range.upper.ast.get(), eval_ctx, input);
         const int cmp_upper = cmp_evaluated(lhs, upper);
         const bool left_ok = range.include_lower ? (cmp_lower >= 0) : (cmp_lower > 0);
         const bool right_ok = range.include_upper ? (cmp_upper <= 0) : (cmp_upper < 0);
@@ -564,14 +571,39 @@ namespace orion::bre::feel {
 
     bool CompiledUnaryTests::matches(const UnaryCandidate& candidate, const EvaluationContext& eval_ctx) const
     {
+        const nlohmann::json empty_input = nlohmann::json::object();
+        return matches_impl(candidate, &eval_ctx, empty_input);
+    }
+
+    bool CompiledUnaryTests::matches(const UnaryCandidate& candidate, const EvaluationContext& eval_ctx,
+                                     const nlohmann::json& input) const
+    {
+        return matches_impl(candidate, &eval_ctx, input);
+    }
+
+    bool CompiledUnaryTests::matches_impl(const UnaryCandidate& candidate, const EvaluationContext* eval_ctx,
+                                          const nlohmann::json& input) const
+    {
         return std::ranges::any_of(items_, [&](const Item& item) {
-            return item_matches(item, candidate, eval_ctx);
+            return item_matches(item, candidate, eval_ctx, input);
         });
     }
 
     bool CompiledUnaryTests::matches(const UnaryCandidate& candidate) const
     {
+        const nlohmann::json empty_input = nlohmann::json::object();
+        const bool has_call_bounds = std::ranges::any_of(items_, [](const Item& item) {
+            if (const auto* comparison = std::get_if<Comparison>(&item)) return comparison->rhs.ast != nullptr;
+            if (const auto* range = std::get_if<Range>(&item))
+            {
+                return range->lower.ast != nullptr || range->upper.ast != nullptr;
+            }
+            return false;
+        });
+        if (!has_call_bounds) return matches_impl(candidate, nullptr, empty_input);
+
         RegexCache regex_cache;
-        return matches(candidate, EvaluationContext(regex_cache));
+        const EvaluationContext eval_ctx(regex_cache);
+        return matches_impl(candidate, &eval_ctx, empty_input);
     }
 }

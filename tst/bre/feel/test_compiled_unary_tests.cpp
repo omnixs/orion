@@ -8,12 +8,19 @@
 #include <orion/bre/feel/unary.hpp>
 #include <orion/bre/feel/evaluator.hpp>
 #include <orion/bre/feel/regex_cache.hpp>
+#include <orion/bre/bkm_manager.hpp>
+#include <orion/bre/business_knowledge_model.hpp>
 #include "test_helpers.hpp"
 
 #include <array>
+#include <atomic>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <type_traits>
+#include <vector>
 
 using namespace orion::bre::feel;
 using orion::bre::feel::test::get_test_eval_ctx;
@@ -133,6 +140,65 @@ BOOST_AUTO_TEST_CASE(call_bound_failures_surface_like_the_text_path)
     BOOST_CHECK_THROW(unary_test_matches("<= unknown_function_name(1)", "1"), std::runtime_error);
     BOOST_CHECK_THROW(static_cast<void>(compiled->matches(UnaryCandidate("1"), get_test_eval_ctx())),
                       std::runtime_error);
+}
+
+BOOST_AUTO_TEST_CASE(compiled_unary_tests_remain_copyable)
+{
+    const auto compiled = CompiledUnaryTests::compile("<= abs(-5)");
+    BOOST_TEST_REQUIRE(compiled.has_value());
+
+    const CompiledUnaryTests copy = *compiled;
+    BOOST_TEST(copy.matches(UnaryCandidate("5"), get_test_eval_ctx()));
+}
+
+BOOST_AUTO_TEST_CASE(call_bounds_use_the_decision_input_scope)
+{
+    orion::bre::BKMManager manager;
+    auto bkm = std::make_unique<orion::bre::BusinessKnowledgeModel>();
+    bkm->name = "threshold";
+    bkm->parameters = {"value"};
+    bkm->expression_text = "value + surcharge";
+    bkm->expression_ast = Evaluator::compile(bkm->expression_text);
+    BOOST_TEST_REQUIRE(bkm->expression_ast != nullptr);
+    manager.add_bkm(std::move(bkm));
+
+    RegexCache regex_cache;
+    orion::bre::EvaluationContext eval_ctx(regex_cache);
+    eval_ctx.bkm_map = &manager.bkm_map();
+    const auto compiled = CompiledUnaryTests::compile("<= threshold(1)");
+    BOOST_TEST_REQUIRE(compiled.has_value());
+
+    const nlohmann::json input{{"surcharge", 5}};
+    const UnaryCandidate candidate("6");
+    BOOST_TEST(compiled->matches(candidate, eval_ctx, input));
+    BOOST_CHECK_THROW(static_cast<void>(compiled->matches(candidate, eval_ctx)), std::runtime_error);
+}
+
+BOOST_AUTO_TEST_CASE(regex_cache_concurrent_hits_are_safe)
+{
+    RegexCache cache;
+    auto warm = cache.get_or_compile("[a-z]+");
+    BOOST_TEST_REQUIRE(warm.has_value());
+
+    std::atomic<bool> all_matched = true;
+    std::vector<std::thread> threads;
+    threads.reserve(8);
+    for (size_t i = 0; i < 8; ++i)
+    {
+        threads.emplace_back([&] {
+            for (size_t attempt = 0; attempt < 250; ++attempt)
+            {
+                auto compiled = cache.get_or_compile("[a-z]+");
+                if (!compiled || !compiled->matches("orion"))
+                {
+                    all_matched.store(false);
+                    return;
+                }
+            }
+        });
+    }
+    for (auto& thread : threads) thread.join();
+    BOOST_TEST(all_matched.load());
 }
 
 BOOST_AUTO_TEST_CASE(evaluator_compile_matches_evaluate)

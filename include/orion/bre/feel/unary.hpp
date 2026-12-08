@@ -16,16 +16,21 @@
  * Modifications: This file has been modified by ORION contributors. See VCS history.
  */
 #pragma once
-#include <orion/bre/ast_node.hpp>
-#include <orion/bre/evaluation_context.hpp>
 #include <orion/bre/feel/types.hpp>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <nlohmann/json.hpp>
 #include <string>
 #include <string_view>
 #include <variant>
 #include <vector>
+
+namespace orion::bre
+{
+    struct ASTNode;
+    struct EvaluationContext;
+}
 
 namespace orion::bre::feel {
     bool unary_test_matches(std::string_view test, std::string_view candidate);
@@ -69,6 +74,12 @@ namespace orion::bre::feel {
          */
         [[nodiscard]] bool matches(const UnaryCandidate& candidate, const EvaluationContext& eval_ctx) const;
 
+        /**
+         * @brief Match with the decision input scope available to FEEL calls in bounds
+         */
+        [[nodiscard]] bool matches(const UnaryCandidate& candidate, const EvaluationContext& eval_ctx,
+                                   const nlohmann::json& input) const;
+
         /// Same as above with a private context for function-call bounds (constructed only if there are any).
         [[nodiscard]] bool matches(const UnaryCandidate& candidate) const;
 
@@ -88,7 +99,7 @@ namespace orion::bre::feel {
         struct Bound
         {
             std::string text;
-            std::unique_ptr<ASTNode> ast;
+            std::shared_ptr<const ASTNode> ast;
         };
 
         enum class CompareOp : std::uint8_t { Less, LessEqual, Greater, GreaterEqual, Equal };
@@ -114,7 +125,9 @@ namespace orion::bre::feel {
         [[nodiscard]] static Item compile_item(std::string item);
         [[nodiscard]] static std::optional<Item> compile_call_bounds(const std::string& item);
         [[nodiscard]] static bool item_matches(const Item& item, const UnaryCandidate& candidate,
-                                               const EvaluationContext& eval_ctx);
+                                               const EvaluationContext* eval_ctx, const nlohmann::json& input);
+        [[nodiscard]] bool matches_impl(const UnaryCandidate& candidate, const EvaluationContext* eval_ctx,
+                                        const nlohmann::json& input) const;
 
         /// Literal items are pre-classified; comparisons/ranges with function-call bounds keep their parsed
         /// bounds; any other item keeps its text for unary_test_matches().

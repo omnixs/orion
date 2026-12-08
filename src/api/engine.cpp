@@ -104,6 +104,15 @@ namespace orion
                 // Parse the entire DMN model to get all decisions
                 DmnParser parser;
                 auto model = parser.parse(dmn_xml);
+
+                // Parse BKMs before mutating the engine so a BKM parse failure cannot leave
+                // decisions from an unsuccessful model load installed.
+                string temp_error;
+                const bool loaded_bkms = pimpl->bkm_manager_.load_bkm_from_dmn(dmn_xml, temp_error, "");
+                if (!loaded_bkms && !temp_error.empty())
+                {
+                    return std::unexpected(std::move(temp_error));
+                }
                 
                 pimpl->namespace_uri_ = model.namespace_uri;
                 
@@ -150,11 +159,6 @@ namespace orion
                 // Decision tables are already extracted, but IDs/names/requirements remain
                 // Let all exceptions propagate - caller should handle DRG construction errors
                 pimpl->drg_evaluator_ = std::make_unique<DRGEvaluator>(std::move(model.decisions));
-
-                // Parse all Business Knowledge Models using BKMManager
-                string temp_error;
-                pimpl->bkm_manager_.load_bkm_from_dmn(dmn_xml, temp_error, "");
-                // BKM parsing is optional, continue if none found
 
                 return {};
             }
