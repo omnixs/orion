@@ -536,6 +536,11 @@ namespace orion::bre::feel {
         const json& input,
         const EvaluationContext& eval_ctx)
     {
+        // A trailing selector ends in ']', so an expression without one skips the scans below
+        if (!expr.contains(']'))
+        {
+            return std::nullopt;
+        }
         const auto last_significant = last_significant_position(expr);
         if (!last_significant || expr[*last_significant] != ']')
         {
@@ -597,7 +602,11 @@ namespace orion::bre::feel {
     {
         const std::string_view expr = trim_view(expression);
 
-        // Projection: <listExpr>.<property>
+        // Projection: <listExpr>.<property>. A '.' is required, so most expressions skip the delimiter scan.
+        if (!expr.contains('.'))
+        {
+            return try_apply_trailing_selector(expr, input, eval_ctx);
+        }
         if (const auto dot_pos = find_last_top_level_char(expr, '.');
             dot_pos.has_value() && *dot_pos > 0 && *dot_pos + 1 < expr.size())
         {

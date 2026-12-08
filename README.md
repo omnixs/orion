@@ -6,7 +6,7 @@
 [![CI](https://github.com/omnixs/orion/actions/workflows/ci-full.yml/badge.svg)](https://github.com/omnixs/orion/actions/workflows/ci-full.yml)
 [![C++](https://img.shields.io/badge/C%2B%2B-23-00599C?logo=cplusplus)](https://en.cppreference.com/w/cpp/23)
 [![DMN](https://img.shields.io/badge/DMN-1.5-orange)](https://www.omg.org/spec/DMN/)
-[![TCK](https://img.shields.io/badge/TCK%20Level%202-100%25-success)](dat/tck-baselines/2.2.5/)
+[![TCK](https://img.shields.io/badge/TCK%20Level%202-100%25-success)](dat/tck-baselines/2.2.6/)
 
 <img src="docs/orion.png" align="right" width="180" alt="ORION Logo">
 
@@ -80,6 +80,7 @@ Each release includes:
   without a diagnostic. Business knowledge models called from the predicate keep strict name resolution
 
 **API Stability:**
+- Version 2.2.6: Fixes for FEEL list filters (predicates evaluated per item, closing `]` after `null`/`true`/`false`, numeric and computed indexes), cheaper failure and fallback paths with bounded error messages, function-call entries in decision-table inputs parsed once at load, BKM map maintained by the engine instead of rebuilt per evaluation; no breaking API changes
 - Version 2.2.5: Optional `std::chrono` (`ORION_ENABLE_TZDB`), `format number`, `not (...)` with whitespace; decision tables without a matching rule return `null` (single hit) or an empty list (multiple hit) instead of `{}`
 - Version 2.2.4 released: No runtime-initialized static state (fixes leak reports in hosts that fence per-command heap usage); thread-safe logger configuration
 - Version 2.1.1 released: FEEL function evaluation improvements

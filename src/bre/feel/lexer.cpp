@@ -22,6 +22,14 @@
 #include <stdexcept>
 
 namespace orion::bre::feel {
+    namespace {
+        // Of the keyword tokens allowed before the `]a..b]` alias, only these can end an operand.
+        bool ends_operand_keyword(std::string_view text) noexcept
+        {
+            return text == "null" || text == "true" || text == "false";
+        }
+    }
+
     // Helper: Check if we're in a context where '-' should be unary (part of number)
     bool Lexer::is_unary_minus_context(const std::vector<Token>& tokens) const
     {
@@ -110,20 +118,14 @@ namespace orion::bre::feel {
                 const bool prev_allows_open_range =
                     pt == TokenType::END_OF_INPUT || pt == TokenType::LPAREN || pt == TokenType::LBRACE ||
                     pt == TokenType::COMMA || pt == TokenType::COLON || pt == TokenType::OPERATOR ||
-                    pt == TokenType::KEYWORD;
+                    (pt == TokenType::KEYWORD && !ends_operand_keyword(tokens.back().text));
                 const char nn = next_non_space(position_ + 1);
                 const bool next_starts_value =
                     std::isalnum(static_cast<unsigned char>(nn)) || nn == '_' || nn == '"';
                 // FEEL alias for open lower-exclusive bound: ]a..b]
                 if (prev_allows_open_range && next_starts_value)
                 {
-                    // Of the token kinds allowed before the alias, only these keywords can end an operand.
-                    const bool prev_is_value_keyword = pt == TokenType::KEYWORD &&
-                        (tokens.back().text == "null" || tokens.back().text == "true" || tokens.back().text == "false");
-                    if (!prev_is_value_keyword)
-                    {
-                        type = TokenType::LPAREN;
-                    }
+                    type = TokenType::LPAREN;
                 }
                 break;
             }
@@ -159,7 +161,7 @@ namespace orion::bre::feel {
         // the short-expression guess would over-reserve them by ~2.5x; beyond ~370
         // characters the reserve grows at size / 6 instead (headroom over the measured
         // density, so the vector does not regrow; denser text regrows geometrically).
-        tokens.reserve(std::min(expression.size() / 3 + 3, expression.size() / 6 + 64));
+        tokens.reserve(std::min((expression.size() / 3) + 3, (expression.size() / 6) + 64));
 
         while (position_ < input_.length())
         {
