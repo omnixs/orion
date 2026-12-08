@@ -13,14 +13,10 @@
 #include "test_helpers.hpp"
 
 #include <array>
-#include <atomic>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <thread>
-#include <type_traits>
-#include <vector>
 
 using namespace orion::bre::feel;
 using orion::bre::feel::test::get_test_eval_ctx;
@@ -174,31 +170,43 @@ BOOST_AUTO_TEST_CASE(call_bounds_use_the_decision_input_scope)
     BOOST_CHECK_THROW(static_cast<void>(compiled->matches(candidate, eval_ctx)), std::runtime_error);
 }
 
-BOOST_AUTO_TEST_CASE(regex_cache_concurrent_hits_are_safe)
+BOOST_AUTO_TEST_CASE(call_bounds_read_inputs_of_the_decision_scope)
 {
-    RegexCache cache;
-    auto warm = cache.get_or_compile("[a-z]+");
-    BOOST_TEST_REQUIRE(warm.has_value());
+    RegexCache regex_cache;
+    const orion::bre::EvaluationContext eval_ctx(regex_cache);
+    const nlohmann::json input{{"limit", -5}};
 
-    std::atomic<bool> all_matched = true;
-    std::vector<std::thread> threads;
-    threads.reserve(8);
-    for (size_t i = 0; i < 8; ++i)
-    {
-        threads.emplace_back([&] {
-            for (size_t attempt = 0; attempt < 250; ++attempt)
-            {
-                auto compiled = cache.get_or_compile("[a-z]+");
-                if (!compiled || !compiled->matches("orion"))
-                {
-                    all_matched.store(false);
-                    return;
-                }
-            }
-        });
-    }
-    for (auto& thread : threads) thread.join();
-    BOOST_TEST(all_matched.load());
+    const auto comparison = CompiledUnaryTests::compile("<= abs(limit)");
+    BOOST_TEST_REQUIRE(comparison.has_value());
+    BOOST_TEST(comparison->matches(UnaryCandidate("5"), eval_ctx, input));
+    BOOST_TEST(!comparison->matches(UnaryCandidate("6"), eval_ctx, input));
+
+    const auto list = CompiledUnaryTests::compile("\"A\", <= abs(limit)");
+    BOOST_TEST_REQUIRE(list.has_value());
+    BOOST_TEST(list->matches(UnaryCandidate("A"), eval_ctx, input));
+    BOOST_TEST(list->matches(UnaryCandidate("4"), eval_ctx, input));
+    BOOST_TEST(!list->matches(UnaryCandidate("6"), eval_ctx, input));
+
+    const auto range = CompiledUnaryTests::compile("[1..abs(limit)]");
+    BOOST_TEST_REQUIRE(range.has_value());
+    BOOST_TEST(range->matches(UnaryCandidate("5"), eval_ctx, input));
+    BOOST_TEST(!range->matches(UnaryCandidate("6"), eval_ctx, input));
+    BOOST_TEST(!range->matches(UnaryCandidate("0"), eval_ctx, input));
+}
+
+BOOST_AUTO_TEST_CASE(matching_without_call_bounds_needs_no_context)
+{
+    const auto list = CompiledUnaryTests::compile("\"A\", <5, [7..9]");
+    BOOST_TEST_REQUIRE(list.has_value());
+    BOOST_TEST(list->matches(UnaryCandidate("A")));
+    BOOST_TEST(list->matches(UnaryCandidate("8")));
+    BOOST_TEST(!list->matches(UnaryCandidate("6")));
+
+    // With call bounds the overload without a context builds a private one
+    const auto call = CompiledUnaryTests::compile("<= abs(-5)");
+    BOOST_TEST_REQUIRE(call.has_value());
+    BOOST_TEST(call->matches(UnaryCandidate("5")));
+    BOOST_TEST(!call->matches(UnaryCandidate("6")));
 }
 
 BOOST_AUTO_TEST_CASE(evaluator_compile_matches_evaluate)

@@ -92,16 +92,18 @@ BOOST_AUTO_TEST_CASE(engine_reload_and_clear_use_current_models)
     BOOST_CHECK(engine.evaluate(nlohmann::json::object()).at("result").is_null());
 }
 
-BOOST_AUTO_TEST_CASE(engine_reports_bkm_parse_failures)
+BOOST_AUTO_TEST_CASE(model_with_only_unsupported_bkm_logic_still_loads)
 {
+    // A BKM whose logic is not supported is skipped; it must not reject the decisions of the model.
     const std::string model = R"(<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" namespace="test">
-  <businessKnowledgeModel name="invalid"><encapsulatedLogic/></businessKnowledgeModel>
+  <businessKnowledgeModel name="unsupported"><encapsulatedLogic/></businessKnowledgeModel>
+  <decision name="result"><literalExpression><text>1 + 1</text></literalExpression></decision>
 </definitions>)";
 
     orion::api::BusinessRulesEngine engine;
-    const auto loaded = engine.load_dmn_model(model);
-    BOOST_CHECK(!loaded.has_value());
+    BOOST_REQUIRE(engine.load_dmn_model(model).has_value());
     BOOST_CHECK(engine.get_business_knowledge_model_names().empty());
+    BOOST_CHECK_EQUAL(engine.evaluate(nlohmann::json::object()).at("result"), 2);
 }
 
 BOOST_AUTO_TEST_CASE(decision_table_call_bounds_can_read_outer_inputs_in_a_bkm)

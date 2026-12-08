@@ -58,9 +58,14 @@ namespace orion::bre::feel {
      * @brief Unary test pre-parsed at model load: a comma-separated list (e.g. `"AAA","BBB",>5`), or a
      *        single comparison/range whose bounds contain FEEL function calls (e.g. `<= duration("PT31H")`).
      *
-     * Matches exactly like unary_test_matches(), but splits the list, classifies literal items and parses
+     * Matches like unary_test_matches(), but splits the list, classifies literal items and parses
      * function-call bounds once instead of on every evaluation. Immutable after construction; safe to
-     * share between threads (the bound ASTs are only read, never cached into).
+     * share between threads (the bound ASTs are only read, never cached into). Copies share the ASTs.
+     *
+     * @note Scope of function-call bounds: the overload taking an @p input evaluates them in that scope
+     *       (DMN: unary test expressions see the decision's scope, so a BKM called from a bound can read
+     *       inputs). unary_test_matches() and the overloads without @p input use an empty scope, and so
+     *       do the items that stay on the text path (`not(...)`, bounds that fail to parse, candidate text).
      */
     class CompiledUnaryTests
     {
@@ -69,18 +74,20 @@ namespace orion::bre::feel {
         [[nodiscard]] static std::optional<CompiledUnaryTests> compile(std::string_view test);
 
         /**
-         * @brief Match @p candidate, evaluating function-call bounds with the caller's context
+         * @brief Match @p candidate, evaluating function-call bounds with the caller's context in an empty scope
          * @param eval_ctx Context of the running evaluation (engine-owned regex cache)
          */
         [[nodiscard]] bool matches(const UnaryCandidate& candidate, const EvaluationContext& eval_ctx) const;
 
         /**
-         * @brief Match with the decision input scope available to FEEL calls in bounds
+         * @brief Match @p candidate, evaluating function-call bounds in the scope @p input
+         * @param eval_ctx Context of the running evaluation (engine-owned regex cache)
+         * @param input Data scope of the running decision
          */
         [[nodiscard]] bool matches(const UnaryCandidate& candidate, const EvaluationContext& eval_ctx,
                                    const nlohmann::json& input) const;
 
-        /// Same as above with a private context for function-call bounds (constructed only if there are any).
+        /// Same as the first overload with a private context for function-call bounds (constructed only if there are any).
         [[nodiscard]] bool matches(const UnaryCandidate& candidate) const;
 
     private:
@@ -122,12 +129,23 @@ namespace orion::bre::feel {
 
         using Item = std::variant<Literal, std::string, Comparison, Range>;
 
+        /// Where call bounds are evaluated; `ctx` is null only when no item has a call bound
+        struct EvalScope
+        {
+            const EvaluationContext* ctx = nullptr;
+            const nlohmann::json* input = nullptr; ///< null: empty scope (created only when a call runs)
+        };
+
         [[nodiscard]] static Item compile_item(std::string item);
         [[nodiscard]] static std::optional<Item> compile_call_bounds(const std::string& item);
         [[nodiscard]] static bool item_matches(const Item& item, const UnaryCandidate& candidate,
-                                               const EvaluationContext* eval_ctx, const nlohmann::json& input);
-        [[nodiscard]] bool matches_impl(const UnaryCandidate& candidate, const EvaluationContext* eval_ctx,
-                                        const nlohmann::json& input) const;
+                                               const EvalScope& scope);
+        [[nodiscard]] static bool comparison_matches(const Comparison& comparison, std::string_view lhs,
+                                                     const UnaryCandidate& candidate, const EvalScope& scope);
+        [[nodiscard]] static bool range_matches(const Range& range, std::string_view lhs,
+                                                const UnaryCandidate& candidate, const EvalScope& scope);
+        [[nodiscard]] bool matches_impl(const UnaryCandidate& candidate, const EvalScope& scope) const;
+        [[nodiscard]] bool has_call_bounds() const noexcept;
 
         /// Literal items are pre-classified; comparisons/ranges with function-call bounds keep their parsed
         /// bounds; any other item keeps its text for unary_test_matches().

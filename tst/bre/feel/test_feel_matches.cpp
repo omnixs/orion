@@ -13,6 +13,9 @@
 #include <orion/bre/feel/evaluator.hpp>
 #include <orion/bre/feel/regex_cache.hpp>
 #include <nlohmann/json.hpp>
+#include <array>
+#include <atomic>
+#include <string_view>
 #include <thread>
 #include <vector>
 #include "test_helpers.hpp"
@@ -167,6 +170,34 @@ BOOST_AUTO_TEST_CASE(test_matches_with_special_characters)
     
     // Word boundaries
     BOOST_CHECK_EQUAL(Evaluator::evaluate(R"(matches("word", "\\bword\\b"))", {}, get_test_eval_ctx()), true);
+}
+
+BOOST_AUTO_TEST_CASE(test_regex_cache_is_safe_under_concurrent_hits_and_evictions)
+{
+    // More patterns than capacity, so concurrent lookups promote entries while misses evict others
+    struct Case { std::string_view pattern; std::string_view subject; };
+    constexpr std::array<Case, 5> cases{{{"[a-z]+", "orion"}, {"[0-9]+", "123"}, {"[A-Z]+", "ORION"},
+                                         {"\\s+", " "}, {"x*y", "xxy"}}};
+    constexpr size_t capacity = 3;
+    RegexCache cache(capacity);
+
+    std::atomic<size_t> failures = 0;
+    std::vector<std::thread> threads;
+    for (size_t t = 0; t < 8; ++t)
+    {
+        threads.emplace_back([&, t] {
+            for (size_t attempt = 0; attempt < 400; ++attempt)
+            {
+                const auto& entry = cases[(t + attempt) % cases.size()];
+                auto compiled = cache.get_or_compile(entry.pattern);
+                if (!compiled || !compiled->matches(entry.subject)) ++failures;
+            }
+        });
+    }
+    for (auto& thread : threads) thread.join();
+
+    BOOST_TEST(failures.load() == 0U);
+    BOOST_TEST(cache.size() <= capacity);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

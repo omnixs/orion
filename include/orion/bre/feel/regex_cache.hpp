@@ -153,6 +153,12 @@ namespace orion::bre::feel {
     private:
         void evict_lru();
 
+        /// True if @p key is cached; refreshes its LRU position without blocking concurrent callers
+        [[nodiscard]] bool touch_if_cached(const std::string& key);
+
+        /// Cache @p copy under @p key unless another thread already did (assumes no lock is held)
+        void insert_if_absent(const std::string& key, CompiledRegex copy);
+
         size_t max_size_;
         mutable std::shared_mutex mutex_;
         

@@ -29,7 +29,6 @@
 #include <stdexcept>
 #include <algorithm>
 #include <array>
-#include <new>
 #include <string_view>
 
 using json = nlohmann::json;
@@ -46,7 +45,6 @@ namespace orion::bre
 
     bool BKMManager::load_bkm_from_dmn(std::string_view dmn_xml, string& error_message, std::string_view bkm_name)
     {
-        error_message.clear();
         if (dmn_xml.empty()) [[unlikely]]
         {
             error_message = "DMN XML cannot be empty";
@@ -58,7 +56,10 @@ namespace orion::bre
             if (bkm_name.empty())
             {
                 auto bkms = parse_all_business_knowledge_models(dmn_xml, error_message);
-                if (!error_message.empty() && bkms.empty()) return false;
+                if (!error_message.empty())
+                {
+                    debug("BKM Manager: skipped unsupported BKM(s): {}", error_message);
+                }
                 for (auto& bkm : bkms)
                 {
                     add_bkm(std::move(bkm));
@@ -74,17 +75,13 @@ namespace orion::bre
             }
         return false;
     }
-            catch (const std::bad_alloc&)
-            {
-            throw;
-            }
-            catch (const exception& e)
-            {
-            error_message = e.what();
-                error("BKM Manager: Exception loading BKM: {}", error_message);
-                return false;
-            }
+    catch (const exception& e)
+    {
+        error_message = e.what();
+        error("BKM Manager: Exception loading BKM: {}", error_message);
+        return false;
     }
+}
 
     void BKMManager::add_bkm(std::unique_ptr<BusinessKnowledgeModel> bkm)
     {
