@@ -759,6 +759,19 @@ namespace orion::bre
         }
     }
 
+    namespace
+    {
+        // The AST resolves BKMs only through eval_ctx.bkm_map; with BKMs available but none in the context,
+        // the text path (which takes them from available_bkms) may still succeed.
+        [[nodiscard]] bool retry_on_text(
+            bool text_fallback,
+            const std::map<std::string, const BusinessKnowledgeModel*, std::less<>>& available_bkms,
+            const EvaluationContext& eval_ctx) noexcept
+        {
+            return text_fallback || (eval_ctx.bkm_map == nullptr && !available_bkms.empty());
+        }
+    } // namespace
+
     // Implementation of LiteralDecision::evaluate
     json LiteralDecision::evaluate(const json& input,
                                    const std::map<std::string, const BusinessKnowledgeModel*, std::less<>>& available_bkms,
@@ -780,10 +793,12 @@ namespace orion::bre
             }
             catch (const std::runtime_error&)
             {
+                if (!retry_on_text(text_fallback, available_bkms, eval_ctx)) throw;
                 // AST evaluation failed (FEEL error), fall back to legacy evaluation
             }
             catch (const nlohmann::json::exception&)
             {
+                if (!retry_on_text(text_fallback, available_bkms, eval_ctx)) throw;
                 // JSON operation failed, fall back to legacy evaluation
             }
         }

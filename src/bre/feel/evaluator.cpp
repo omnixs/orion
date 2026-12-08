@@ -752,6 +752,40 @@ namespace orion::bre::feel {
 
     } // namespace
 
+    std::string make_evaluation_failure_message(std::string_view expression, std::string_view cause)
+    {
+        constexpr std::string_view prefix = "FEEL expression evaluation failed: ";
+        constexpr size_t max_excerpt = 120;
+        constexpr size_t max_cause = 256;
+        if (cause.starts_with(prefix))
+        {
+            return std::string(cause);
+        }
+
+        // Cut at a UTF-8 character boundary
+        const auto bounded = [](std::string_view text, size_t limit) {
+            if (text.size() <= limit) return text;
+            while (limit > 0 && (static_cast<unsigned char>(text[limit]) & 0xC0) == 0x80) --limit;
+            return text.substr(0, limit);
+        };
+
+        const std::string_view excerpt = bounded(expression, max_excerpt);
+        const std::string_view cause_head = bounded(cause, max_cause);
+        std::string message;
+        message.reserve(prefix.size() + excerpt.size() + cause_head.size() + 40);
+        message.append(prefix).append(excerpt);
+        if (excerpt.size() < expression.size())
+        {
+            message.append("... (").append(std::to_string(expression.size())).append(" chars)");
+        }
+        message.append(" - ").append(cause_head);
+        if (cause_head.size() < cause.size())
+        {
+            message.append("...");
+        }
+        return message;
+    }
+
     json Evaluator::evaluate(std::string_view expression, const json& input, const EvaluationContext& eval_ctx)
     {
         if (auto sort_with_lambda = try_evaluate_sort_with_lambda_precedes(expression, input, eval_ctx);
@@ -796,26 +830,42 @@ namespace orion::bre::feel {
         }
         catch (const std::exception& e)
         {
-            throw std::runtime_error(std::string("FEEL expression evaluation failed: ").append(expression) + " - " + e.what());
+            throw std::runtime_error(make_evaluation_failure_message(expression, e.what()));
         }
     }
 
-    std::unique_ptr<ASTNode> Evaluator::compile(std::string_view expression)
+    namespace {
+    // Conservative superset of the text forms intercepted by Evaluator::evaluate() before parsing
+    [[nodiscard]] bool is_handled_on_text(std::string_view expression)
     {
-        // Conservative superset of the text forms intercepted by evaluate() before parsing
         const std::string_view expr = trim_view(expression);
         if (starts_with_ci(expr, "sort") || starts_with_ci(expr, "list replace") || starts_with_ci(expr, "replace"))
         {
-            return nullptr;
+            return true;
         }
         if (const auto last = last_significant_position(expr); last.has_value() && expr[*last] == ']')
         {
-            return nullptr;
+            return true;
         }
         if (auto dot_pos = find_last_top_level_char(expr, '.'); dot_pos.has_value())
         {
             const auto base_last = last_significant_position(expr.substr(0, dot_pos.value()));
-            if (base_last.has_value() && expr[*base_last] == ']') return nullptr;
+            if (base_last.has_value() && expr[*base_last] == ']') return true;
+        }
+        return false;
+    }
+    } // namespace
+
+    bool Evaluator::needs_text_path(std::string_view expression)
+    {
+        return is_handled_on_text(expression) || expression.contains("function");
+    }
+
+    std::unique_ptr<ASTNode> Evaluator::compile(std::string_view expression)
+    {
+        if (is_handled_on_text(expression))
+        {
+            return nullptr;
         }
 
         try

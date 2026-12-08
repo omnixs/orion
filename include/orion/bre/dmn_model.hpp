@@ -401,6 +401,12 @@ namespace orion::bre
         std::string name;
         std::string expression_text; // Store original FEEL expression
         std::unique_ptr<ASTNode> expression_ast;
+        /**
+         * Whether a failed AST evaluation is retried on the expression text. Set at load time from
+         * feel::Evaluator::needs_text_path(); true (retry) when not set. Retrying an expression the AST
+         * already covered only repeats the failure (re-lex, re-parse, re-throw).
+         */
+        bool text_fallback = true;
 
         // Evaluate with context
         [[nodiscard]] nlohmann::json evaluate(

@@ -17,6 +17,7 @@
  */
 
 #include <orion/bre/feel/lexer.hpp>
+#include <algorithm>
 #include <cctype>
 #include <stdexcept>
 
@@ -154,7 +155,11 @@ namespace orion::bre::feel {
         // Operator-dense expressions such as "1 + 7 * 2 - 3" average under
         // three characters per token, so a 4-chars-per-token guess regrows the
         // vector repeatedly on exactly the short expressions that are common.
-        tokens.reserve(expression.size() / 3 + 3);
+        // Long expressions (large boxed contexts) average 7-8.5 characters per token, so
+        // the short-expression guess would over-reserve them by ~2.5x; beyond ~370
+        // characters the reserve grows at size / 6 instead (headroom over the measured
+        // density, so the vector does not regrow; denser text regrows geometrically).
+        tokens.reserve(std::min(expression.size() / 3 + 3, expression.size() / 6 + 64));
 
         while (position_ < input_.length())
         {

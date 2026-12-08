@@ -1362,6 +1362,7 @@ namespace orion::bre
             
             // Phase 3: Pre-parse expression as AST for performance (cache during model load)
             ld->expression_ast = tryParseExpressionToAST(expression);
+            ld->text_fallback = feel::Evaluator::needs_text_path(expression);
             
             if (ld && ld->name.empty()) [[unlikely]]
             {

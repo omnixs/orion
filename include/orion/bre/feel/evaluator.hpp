@@ -58,5 +58,24 @@ namespace orion::bre::feel {
          * keep using evaluate().
          */
         [[nodiscard]] static std::unique_ptr<ASTNode> compile(std::string_view expression);
+
+        /**
+         * @brief Whether evaluate() may produce a result for this text that its compiled AST cannot
+         *
+         * True for the forms evaluate() handles on the text before parsing (compile() rejects them)
+         * and for function literals. Conservative: false guarantees evaluate() runs the same AST
+         * path as a compiled expression, so repeating a failed AST evaluation through evaluate()
+         * only fails again. Linear scan, no allocation; callers store the result at load time.
+         */
+        [[nodiscard]] static bool needs_text_path(std::string_view expression);
     };
+
+    /**
+     * @brief Message for a failed FEEL evaluation, bounded regardless of expression size
+     *
+     * Names at most the first 120 characters of @p expression plus its length, and keeps the
+     * first 256 characters of @p cause. A cause that is already such a message is returned
+     * unchanged, so nested failures do not grow the message.
+     */
+    [[nodiscard]] std::string make_evaluation_failure_message(std::string_view expression, std::string_view cause);
 }

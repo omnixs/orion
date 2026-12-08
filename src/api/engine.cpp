@@ -135,6 +135,7 @@ namespace orion
                             auto tokens = lexer.tokenize(literalDec->expression_text);
                             bre::feel::Parser parser;
                             literalDec->expression_ast = parser.parse(tokens);
+                            literalDec->text_fallback = bre::feel::Evaluator::needs_text_path(literalDec->expression_text);
                         }
                         catch (const exception&)
                         {
