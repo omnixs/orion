@@ -71,6 +71,15 @@ BOOST_AUTO_TEST_CASE(failure_message_does_not_grow_when_nested)
     BOOST_CHECK_EQUAL(make_evaluation_failure_message(std::string(30000, 'z'), inner), inner);
 }
 
+BOOST_AUTO_TEST_CASE(failure_message_bounds_oversized_already_wrapped_cause)
+{
+    const std::string wrapped = std::string(failure_prefix) + std::string(5000, 'w');
+    const std::string message = make_evaluation_failure_message("expr", wrapped);
+    BOOST_CHECK_LT(message.size(), message_limit);
+    BOOST_CHECK(message.starts_with(failure_prefix));
+    BOOST_CHECK(message.ends_with("..."));
+}
+
 BOOST_AUTO_TEST_CASE(failure_message_cuts_on_character_boundary)
 {
     // 119 ASCII characters followed by two-byte characters: the 120-byte limit falls inside one
@@ -125,9 +134,33 @@ BOOST_AUTO_TEST_CASE(literal_decision_rethrows_ast_failure_without_text_retry)
     }
     catch (const std::runtime_error& e)
     {
-        // The AST error is rethrown as is; a text retry would have wrapped it
-        BOOST_CHECK(!std::string_view(e.what()).starts_with(failure_prefix));
+        // Same wrapped error the text retry used to report
+        BOOST_CHECK(std::string_view(e.what()).starts_with(failure_prefix));
         BOOST_CHECK(std::string_view(e.what()).contains("missing_name"));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(literal_decision_failure_with_very_long_name_is_bounded)
+{
+    orion::bre::LiteralDecision decision;
+    decision.name = "broken";
+    decision.expression_text = std::string(5000, 'a') + " + 1";
+    decision.expression_ast = Evaluator::compile(decision.expression_text);
+    decision.text_fallback = Evaluator::needs_text_path(decision.expression_text);
+    BOOST_REQUIRE(decision.expression_ast);
+    BOOST_REQUIRE(!decision.text_fallback);
+
+    const std::map<std::string, const orion::bre::BusinessKnowledgeModel*, std::less<>> no_bkms;
+    orion::bre::EvaluationContext context = orion::bre::feel::test::get_test_eval_ctx();
+    try
+    {
+        static_cast<void>(decision.evaluate(json::object(), no_bkms, context));
+        BOOST_FAIL("Expected the undefined name to fail");
+    }
+    catch (const std::runtime_error& e)
+    {
+        BOOST_CHECK_LT(std::string_view(e.what()).size(), message_limit);
+        BOOST_CHECK(std::string_view(e.what()).starts_with(failure_prefix));
     }
 }
 
@@ -147,11 +180,50 @@ BOOST_AUTO_TEST_CASE(literal_decision_still_retries_bkm_call_when_context_has_no
     decision.text_fallback = Evaluator::needs_text_path(decision.expression_text);
     BOOST_REQUIRE(!decision.text_fallback);
 
-    // No bkm_map in the context: the AST cannot see the BKM, the text path takes it from available_bkms
+    // The AST cannot see the BKM without a map in the context; the text path takes it from available_bkms
     orion::bre::EvaluationContext context = orion::bre::feel::test::get_test_eval_ctx();
     context.bkm_map = nullptr;
-    const json result = decision.evaluate(json::object(), bkms, context);
-    BOOST_CHECK_EQUAL(result.get<double>(), 42.0);
+    BOOST_CHECK_EQUAL(decision.evaluate(json::object(), bkms, context).get<double>(), 42.0);
+
+    // Same when the context carries a map that does not contain the BKM
+    const std::map<std::string, const orion::bre::BusinessKnowledgeModel*, std::less<>> empty_map;
+    context.bkm_map = &empty_map;
+    BOOST_CHECK_EQUAL(decision.evaluate(json::object(), bkms, context).get<double>(), 42.0);
+}
+
+BOOST_AUTO_TEST_CASE(literal_decision_does_not_retry_when_context_holds_the_available_bkms)
+{
+    orion::bre::BusinessKnowledgeModel bkm;
+    bkm.name = "double_it";
+    bkm.parameters = {"x"};
+    bkm.expression_text = "x * 2";
+    bkm.expression_ast = Evaluator::compile(bkm.expression_text);
+    const std::map<std::string, const orion::bre::BusinessKnowledgeModel*, std::less<>> bkms{{bkm.name, &bkm}};
+    // The engine passes an equal but separately built map
+    const auto context_bkms = bkms;
+
+    orion::bre::LiteralDecision decision;
+    decision.name = "broken";
+    decision.expression_text = "double_it(21) + missing_name";
+    decision.expression_ast = Evaluator::compile(decision.expression_text);
+    decision.text_fallback = Evaluator::needs_text_path(decision.expression_text);
+    BOOST_REQUIRE(!decision.text_fallback);
+
+    orion::bre::EvaluationContext context = orion::bre::feel::test::get_test_eval_ctx();
+    for (const auto* context_map : {&bkms, &context_bkms})
+    {
+        context.bkm_map = context_map;
+        try
+        {
+            static_cast<void>(decision.evaluate(json::object(), bkms, context));
+            BOOST_FAIL("Expected the undefined name to fail");
+        }
+        catch (const std::runtime_error& e)
+        {
+            // A text retry would have returned the legacy result instead of the AST error
+            BOOST_CHECK(std::string_view(e.what()).contains("missing_name"));
+        }
+    }
 }
 
 BOOST_AUTO_TEST_CASE(literal_decision_still_retries_text_handled_forms)

@@ -22,6 +22,7 @@
 #include <orion/bre/bkm_manager.hpp>
 #include <orion/bre/feel/lexer.hpp>
 #include <orion/bre/feel/parser.hpp>
+#include <orion/bre/feel/evaluator.hpp>
 #include <algorithm>
 #include <stdexcept>
 #include <iostream>
@@ -761,14 +762,31 @@ namespace orion::bre
 
     namespace
     {
-        // The AST resolves BKMs only through eval_ctx.bkm_map; with BKMs available but none in the context,
-        // the text path (which takes them from available_bkms) may still succeed.
-        [[nodiscard]] bool retry_on_text(
-            bool text_fallback,
-            const std::map<std::string, const BusinessKnowledgeModel*, std::less<>>& available_bkms,
-            const EvaluationContext& eval_ctx) noexcept
+        using BkmMap = std::map<std::string, const BusinessKnowledgeModel*, std::less<>>;
+
+        // The AST resolves BKMs only through eval_ctx.bkm_map, the text path through available_bkms.
+        // The text path can therefore succeed where the AST failed only if the context lacks a BKM
+        // that is available. Checked on the failure path only; the engine passes equal maps.
+        [[nodiscard]] bool context_lacks_available_bkms(const BkmMap& available_bkms, const EvaluationContext& eval_ctx)
         {
-            return text_fallback || (eval_ctx.bkm_map == nullptr && !available_bkms.empty());
+            if (available_bkms.empty() || eval_ctx.bkm_map == &available_bkms) return false;
+            const BkmMap* const in_context = eval_ctx.bkm_map;
+            if (in_context == nullptr) return true;
+            return std::ranges::any_of(available_bkms, [in_context](const auto& entry) {
+                const auto found = in_context->find(entry.first);
+                return found == in_context->end() || found->second != entry.second;
+            });
+        }
+
+        [[nodiscard]] bool retry_on_text(bool text_fallback, const BkmMap& available_bkms, const EvaluationContext& eval_ctx)
+        {
+            return text_fallback || context_lacks_available_bkms(available_bkms, eval_ctx);
+        }
+
+        // Same wrapped error the text path reports (feel::Evaluator::evaluate), bounded for long expressions.
+        [[noreturn]] void rethrow_bounded(std::string_view expression, const std::exception& error)
+        {
+            throw std::runtime_error(feel::make_evaluation_failure_message(expression, error.what()));
         }
     } // namespace
 
@@ -791,14 +809,14 @@ namespace orion::bre
                 debug("LiteralDecision AST result for '{}': {}", expression_text, ast_result.dump());
                 return ast_result;
             }
-            catch (const std::runtime_error&)
+            catch (const std::runtime_error& error)
             {
-                if (!retry_on_text(text_fallback, available_bkms, eval_ctx)) throw;
+                if (!retry_on_text(text_fallback, available_bkms, eval_ctx)) rethrow_bounded(expression_text, error);
                 // AST evaluation failed (FEEL error), fall back to legacy evaluation
             }
-            catch (const nlohmann::json::exception&)
+            catch (const nlohmann::json::exception& error)
             {
-                if (!retry_on_text(text_fallback, available_bkms, eval_ctx)) throw;
+                if (!retry_on_text(text_fallback, available_bkms, eval_ctx)) rethrow_bounded(expression_text, error);
                 // JSON operation failed, fall back to legacy evaluation
             }
         }

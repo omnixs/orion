@@ -571,6 +571,37 @@ static void BM_Feel_Eval_Compare_Allocs(benchmark::State& state)
     }
 }
 
+// Same large boxed context with a failing and a succeeding result entry: the failure path must cost
+// about the same as the success path.
+static void register_large_boxed_context_benchmarks(LazyProfileFixtures& fixtures)
+{
+    benchmark::RegisterBenchmark("BM_LargeBoxedContext_Failing", [&fixtures](benchmark::State& state) {
+        auto& profile = fixtures.get();
+        for (auto _ : state)
+        {
+            auto result = profile.large_context_failing_engine.evaluate(profile.large_context_input);
+            benchmark::DoNotOptimize(result);
+        }
+        if (!t_tracking)
+        {
+            state.counters["largest_alloc_bytes"] = static_cast<double>(profile.large_context_failing_largest_alloc);
+            state.counters["allocated_bytes_per_iter"] = static_cast<double>(profile.large_context_failing_bytes_per_iter);
+        }
+    });
+    benchmark::RegisterBenchmark("BM_LargeBoxedContext_Succeeding", [&fixtures](benchmark::State& state) {
+        auto& profile = fixtures.get();
+        for (auto _ : state)
+        {
+            auto result = profile.large_context_succeeding_engine.evaluate(profile.large_context_input);
+            benchmark::DoNotOptimize(result);
+        }
+        if (!t_tracking)
+        {
+            state.counters["allocated_bytes_per_iter"] = static_cast<double>(profile.large_context_succeeding_bytes_per_iter);
+        }
+    });
+}
+
 static void register_profile_benchmarks(LazyProfileFixtures& fixtures)
 {
     // Counter maps allocate, so they are filled only in passes the MemoryManager does not track.
@@ -601,31 +632,6 @@ static void register_profile_benchmarks(LazyProfileFixtures& fixtures)
             state.counters["allocated_bytes_per_iter"] = static_cast<double>(profile.function_entries_bytes_per_iter);
         }
     });
-    benchmark::RegisterBenchmark("BM_LargeBoxedContext_Failing", [&fixtures](benchmark::State& state) {
-        auto& profile = fixtures.get();
-        for (auto _ : state)
-        {
-            auto result = profile.large_context_failing_engine.evaluate(profile.large_context_input);
-            benchmark::DoNotOptimize(result);
-        }
-        if (!t_tracking)
-        {
-            state.counters["largest_alloc_bytes"] = static_cast<double>(profile.large_context_failing_largest_alloc);
-            state.counters["allocated_bytes_per_iter"] = static_cast<double>(profile.large_context_failing_bytes_per_iter);
-        }
-    });
-    benchmark::RegisterBenchmark("BM_LargeBoxedContext_Succeeding", [&fixtures](benchmark::State& state) {
-        auto& profile = fixtures.get();
-        for (auto _ : state)
-        {
-            auto result = profile.large_context_succeeding_engine.evaluate(profile.large_context_input);
-            benchmark::DoNotOptimize(result);
-        }
-        if (!t_tracking)
-        {
-            state.counters["allocated_bytes_per_iter"] = static_cast<double>(profile.large_context_succeeding_bytes_per_iter);
-        }
-    });
     benchmark::RegisterBenchmark("BM_LargeExpressionTokenize_Allocs", [&fixtures](benchmark::State& state) {
         auto& profile = fixtures.get();
         orion::bre::feel::Lexer lexer;
@@ -641,6 +647,7 @@ static void register_profile_benchmarks(LazyProfileFixtures& fixtures)
             state.counters["chars_per_token"] = profile.large_expression_chars_per_token;
         }
     });
+    register_large_boxed_context_benchmarks(fixtures);
 }
 
 // =============================================================================

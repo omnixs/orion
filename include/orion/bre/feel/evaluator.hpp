@@ -75,7 +75,8 @@ namespace orion::bre::feel {
      *
      * Names at most the first 120 characters of @p expression plus its length, and keeps the
      * first 256 characters of @p cause. A cause that is already such a message is returned
-     * unchanged, so nested failures do not grow the message.
+     * unchanged (cut to 480 bytes if longer), so nested failures do not grow the message.
+     * The result is never longer than 480 bytes.
      */
     [[nodiscard]] std::string make_evaluation_failure_message(std::string_view expression, std::string_view cause);
 }

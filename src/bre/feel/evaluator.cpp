@@ -755,12 +755,11 @@ namespace orion::bre::feel {
     std::string make_evaluation_failure_message(std::string_view expression, std::string_view cause)
     {
         constexpr std::string_view prefix = "FEEL expression evaluation failed: ";
+        constexpr std::string_view ellipsis = "...";
         constexpr size_t max_excerpt = 120;
         constexpr size_t max_cause = 256;
-        if (cause.starts_with(prefix))
-        {
-            return std::string(cause);
-        }
+        // A message built below stays under ~450 bytes, so only foreign or oversized ones are cut.
+        constexpr size_t max_message = 480;
 
         // Cut at a UTF-8 character boundary
         const auto bounded = [](std::string_view text, size_t limit) {
@@ -768,6 +767,15 @@ namespace orion::bre::feel {
             while (limit > 0 && (static_cast<unsigned char>(text[limit]) & 0xC0) == 0x80) --limit;
             return text.substr(0, limit);
         };
+
+        if (cause.starts_with(prefix))
+        {
+            if (cause.size() <= max_message)
+            {
+                return std::string(cause);
+            }
+            return std::string(bounded(cause, max_message - ellipsis.size())).append(ellipsis);
+        }
 
         const std::string_view excerpt = bounded(expression, max_excerpt);
         const std::string_view cause_head = bounded(cause, max_cause);
@@ -781,7 +789,7 @@ namespace orion::bre::feel {
         message.append(" - ").append(cause_head);
         if (cause_head.size() < cause.size())
         {
-            message.append("...");
+            message.append(ellipsis);
         }
         return message;
     }
