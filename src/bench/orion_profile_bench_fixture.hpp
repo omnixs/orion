@@ -63,4 +63,38 @@ inline std::string make_large_context_expression(std::size_t target_size = 17600
     expression += "}";
     return expression;
 }
+
+// A large boxed context (~17.6 KB of FEEL once folded into a string). The result entry either evaluates
+// (`1`) or fails at runtime with an undefined name, so both variants share the same size and structure.
+inline std::string make_large_boxed_context_dmn(bool failing, std::size_t target_size = 17600)
+{
+    constexpr std::string_view entry_body =
+        "if count(sourceItemCollection[itemAmount &gt; 1 and optionalAttribute != null]) &gt; 0 "
+        "then sum(for currentItem in sourceItemCollection[optionalAttribute != null] "
+        "return currentItem.itemAmount) else 0";
+    std::string dmn =
+        R"(<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" namespace="profile-large-context">)"
+        R"(<inputData id="i_items" name="sourceItemCollection"><variable name="sourceItemCollection" typeRef="Any"/></inputData>)"
+        R"(<decision id="d_large" name="largeContext"><variable name="largeContext" typeRef="Any"/>)"
+        R"(<informationRequirement><requiredInput href="#i_items"/></informationRequirement><context>)";
+    std::size_t expression_size = 0;
+    for (std::size_t index = 0; expression_size < target_size; ++index)
+    {
+        const std::string name = "computedEntryValueForSegment" + std::to_string(index);
+        dmn += "<contextEntry><variable name=\"" + name + "\"/><literalExpression><text>";
+        dmn += entry_body;
+        dmn += "</text></literalExpression></contextEntry>";
+        expression_size += name.size() + entry_body.size() + 4;
+    }
+    dmn += "<contextEntry><literalExpression><text>";
+    dmn += failing ? "missingNameInContext + 1" : "1";
+    dmn += "</text></literalExpression></contextEntry></context></decision></definitions>";
+    return dmn;
+}
+
+inline nlohmann::json make_large_boxed_context_input()
+{
+    return {{"sourceItemCollection", {{{"itemAmount", 1}, {"optionalAttribute", nullptr}},
+                                      {{"itemAmount", 2}, {"optionalAttribute", 3}}}}};
+}
 }
