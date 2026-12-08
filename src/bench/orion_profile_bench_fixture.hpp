@@ -44,6 +44,25 @@ inline constexpr std::string_view k_decision_table_function_entries_dmn = R"(
 </definitions>
 )";
 
+// Literal decisions calling BKMs (one nested): the per-evaluation and per-decision BKM lookup map cost.
+inline constexpr std::string_view k_bkm_literal_decisions_dmn = R"(
+<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" namespace="profile-bkm">
+  <inputData id="i_base" name="baseValue"><variable name="baseValue" typeRef="number"/></inputData>
+  <businessKnowledgeModel name="increment"><encapsulatedLogic><formalParameter name="value"/>
+    <literalExpression><text>value + 1</text></literalExpression>
+  </encapsulatedLogic></businessKnowledgeModel>
+  <businessKnowledgeModel name="incrementTwice"><encapsulatedLogic><formalParameter name="value"/>
+    <literalExpression><text>increment(increment(value))</text></literalExpression>
+  </encapsulatedLogic></businessKnowledgeModel>
+  <decision id="d_one" name="firstResult"><informationRequirement><requiredInput href="#i_base"/></informationRequirement>
+    <literalExpression><text>increment(baseValue)</text></literalExpression></decision>
+  <decision id="d_two" name="secondResult"><informationRequirement><requiredInput href="#i_base"/></informationRequirement>
+    <literalExpression><text>incrementTwice(baseValue)</text></literalExpression></decision>
+  <decision id="d_three" name="thirdResult"><informationRequirement><requiredInput href="#i_base"/></informationRequirement>
+    <literalExpression><text>baseValue * 2</text></literalExpression></decision>
+</definitions>
+)";
+
 // A boxed-context-shaped FEEL string with long names, close to the profiled 17.6 KB / 2,073-token expression.
 inline std::string make_large_context_expression(std::size_t target_size = 17600)
 {

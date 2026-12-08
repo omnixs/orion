@@ -87,7 +87,10 @@ namespace orion::bre
         {
             THROW_CONTRACT_VIOLATION("BKM name cannot be empty");
         }
-        bkms_[bkm->name] = std::move(bkm);
+        const BusinessKnowledgeModel* const raw = bkm.get();
+        std::string name = bkm->name;
+        bkms_.insert_or_assign(name, std::move(bkm));
+        bkm_map_.insert_or_assign(std::move(name), raw);
     }
 
     json BKMManager::invoke_bkm(std::string_view bkm_name,
@@ -106,10 +109,7 @@ namespace orion::bre
             throw std::runtime_error(std::string("BKM not found: ").append(bkm_name));
         }
 
-        // Create BKM map for recursive calls
-        auto bkm_map = create_bkm_map();
-
-        return bkm_iterator->second->invoke(args, input, bkm_map, eval_ctx);
+        return bkm_iterator->second->invoke(args, input, bkm_map_, eval_ctx);
     }
 
     bool BKMManager::has_bkm(std::string_view bkm_name) const
@@ -146,6 +146,7 @@ namespace orion::bre
         }
         auto it = bkms_.find(bkm_name);
         if (it == bkms_.end()) return false;
+        bkm_map_.erase(it->first);
         bkms_.erase(it);
         return true;
     }
@@ -153,21 +154,17 @@ namespace orion::bre
     void BKMManager::clear()
     {
         bkms_.clear();
+        bkm_map_.clear();
     }
 
-    map<string, const BusinessKnowledgeModel*, std::less<>> BKMManager::create_bkm_map() const
+    const BKMManager::BkmMap& BKMManager::bkm_map() const noexcept
     {
-        map<string, const BusinessKnowledgeModel*, std::less<>> bkm_map;
-        for (const auto& bkm_pair : bkms_)
-        {
-            const string& name = bkm_pair.first;
-            const auto& bkm_ptr = bkm_pair.second;
-            if (bkm_ptr)
-            {
-                bkm_map[name] = bkm_ptr.get();
-            }
-        }
-        return bkm_map;
+        return bkm_map_;
+    }
+
+    BKMManager::BkmMap BKMManager::create_bkm_map() const
+    {
+        return bkm_map_;
     }
 
     // Helper function to check for FEEL built-in functions

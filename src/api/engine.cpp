@@ -173,8 +173,7 @@ nlohmann::json BusinessRulesEngine::evaluate(const nlohmann::json& input) const
         {
             json results = json::object();
             bre::EvaluationContext eval_ctx{pimpl->regex_cache_};
-            auto bkm_map = pimpl->bkm_manager_.create_bkm_map();
-            eval_ctx.bkm_map = &bkm_map;
+            eval_ctx.bkm_map = &pimpl->bkm_manager_.bkm_map();
             
             if (pimpl->drg_evaluator_)
             {
@@ -391,8 +390,7 @@ nlohmann::json BusinessRulesEngine::evaluate(const nlohmann::json& input) const
             
             try
             {
-                auto bkm_map = bkm_manager_.create_bkm_map();
-                result = it->second->evaluate(input, bkm_map, eval_ctx);
+                result = it->second->evaluate(input, bkm_manager_.bkm_map(), eval_ctx);
                 return true;  // Success - result is valid
             }
             catch (const exception&)
