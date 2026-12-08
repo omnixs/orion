@@ -22,6 +22,8 @@
 #include <orion/bre/bkm_manager.hpp>
 #include <orion/bre/feel/lexer.hpp>
 #include <orion/bre/feel/parser.hpp>
+#include <orion/bre/feel/evaluator.hpp>
+#include "failure_path.hpp"
 #include <algorithm>
 #include <stdexcept>
 #include <iostream>
@@ -759,6 +761,15 @@ namespace orion::bre
         }
     }
 
+    namespace
+    {
+        // Same wrapped error the text path reports (feel::Evaluator::evaluate), bounded for long expressions.
+        [[noreturn]] void rethrow_bounded(std::string_view expression, const std::exception& error)
+        {
+            throw std::runtime_error(feel::make_evaluation_failure_message(expression, error.what()));
+        }
+    } // namespace
+
     // Implementation of LiteralDecision::evaluate
     json LiteralDecision::evaluate(const json& input,
                                    const std::map<std::string, const BusinessKnowledgeModel*, std::less<>>& available_bkms,
@@ -778,13 +789,15 @@ namespace orion::bre
                 debug("LiteralDecision AST result for '{}': {}", expression_text, ast_result.dump());
                 return ast_result;
             }
-            catch (const std::runtime_error&)
+            catch (const std::runtime_error& error)
             {
-                // AST evaluation failed (FEEL error), fall back to legacy evaluation
+                // FEEL error: retried on the text only when that can give a different result
+                if (!text_fallback) rethrow_bounded(expression_text, error);
             }
-            catch (const nlohmann::json::exception&)
+            catch (const nlohmann::json::exception& error)
             {
-                // JSON operation failed, fall back to legacy evaluation
+                // JSON operation failed
+                if (!text_fallback) rethrow_bounded(expression_text, error);
             }
         }
 

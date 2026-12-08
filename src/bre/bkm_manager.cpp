@@ -21,6 +21,7 @@
 #include <orion/bre/dmn_parser.hpp>
 #include <orion/bre/feel/expr.hpp>
 #include <orion/bre/feel/evaluator.hpp>
+#include "failure_path.hpp"
 #include <orion/bre/contract_violation.hpp>
 #include "../common/util.hpp"  // Reuse existing utility functions
 #include "feel/util_internal.hpp"
@@ -250,6 +251,30 @@ namespace orion::bre
         return bkm.invoke(arg_values, input, available_bkms, eval_ctx);
     }
 
+    // First function call of an expression, e.g. PMT(Loan.amount, Loan.rate, Loan.term) in PMT(...)+fee
+    // (CTRE compile-time regex). Two guards keep the scan linear:
+    // - The repeats are possessive: a greedy [^)]* followed by \s*\) makes CTRE recurse once per argument
+    //   character, overflowing the stack on a long list literal. Same matches, because [^)]* always stopped
+    //   at the first ')' and the trailing \s* matched nothing.
+    // - A call ends in ')', so text after the last ')' cannot start a match. Cutting there keeps an unclosed
+    //   "f(f(f(..." from rescanning the rest of the text for every '('. Same first match.
+    static auto find_function_call(std::string_view expression)
+    {
+        const std::size_t last_close = expression.rfind(')');
+        const std::size_t scanned = last_close == std::string_view::npos ? 0 : last_close + 1;
+        return ctre::search<R"(\b([A-Za-z][A-Za-z0-9_]*)\s*\(\s*+([^)]*+)\))">(expression.substr(0, scanned));
+    }
+
+    bool needs_bkm_text_path(std::string_view expression)
+    {
+        if (feel::needs_text_path(expression))
+        {
+            return true;
+        }
+        const auto call = find_function_call(expression);
+        return static_cast<bool>(call) && !is_builtin_function(call.get<1>().to_view());
+    }
+
     // BKM-specific expression evaluator  
     json evaluate_bkm_expression(std::string_view expression,
                                const json& input,
@@ -258,8 +283,7 @@ namespace orion::bre
     {
         // Pattern: PMT(Loan.amount, Loan.rate, Loan.term)+fee
         // First, check if this contains a BKM function call
-        // CTRE compile-time regex for BKM call pattern
-        if (auto match = ctre::search<R"(\b([A-Za-z][A-Za-z0-9_]*)\s*\(\s*([^)]*)\s*\))">(expression))
+        if (auto match = find_function_call(expression))
         {
             std::string func_name = match.get<1>().to_string();
             std::string args_str = match.get<2>().to_string();

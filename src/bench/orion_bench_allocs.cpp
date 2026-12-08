@@ -335,6 +335,15 @@ struct ProfileFixtures
     orion::api::BusinessRulesEngine function_entries_engine;
     nlohmann::json function_entries_input{{"elapsed", "PT20H"}};
     std::string large_expression = orion::bench::make_large_context_expression();
+    orion::api::BusinessRulesEngine large_context_failing_engine;
+    orion::api::BusinessRulesEngine large_context_succeeding_engine;
+    orion::api::BusinessRulesEngine text_handled_failing_engine;
+    nlohmann::json large_context_input = orion::bench::make_large_boxed_context_input();
+    std::int64_t text_handled_failing_largest_alloc = 0;
+    std::int64_t text_handled_failing_bytes_per_iter = 0;
+    std::int64_t large_context_failing_largest_alloc = 0;
+    std::int64_t large_context_failing_bytes_per_iter = 0;
+    std::int64_t large_context_succeeding_bytes_per_iter = 0;
     std::int64_t boxed_context_largest_alloc = 0;
     std::int64_t boxed_context_bytes_per_iter = 0;
     std::int64_t function_entries_bytes_per_iter = 0;
@@ -362,6 +371,24 @@ private:
         {
             throw std::runtime_error("Function-entry benchmark model returned " + function_output.dump());
         }
+
+        if (!large_context_failing_engine.load_dmn_model(orion::bench::make_large_boxed_context_dmn(true)) ||
+            !large_context_succeeding_engine.load_dmn_model(orion::bench::make_large_boxed_context_dmn(false)))
+        {
+            throw std::runtime_error("Failed to load large boxed-context benchmark models");
+        }
+        if (!large_context_failing_engine.evaluate(large_context_input).at("largeContext").is_null() ||
+            large_context_succeeding_engine.evaluate(large_context_input).value("largeContext", 0) != 1)
+        {
+            throw std::runtime_error("Large boxed-context benchmark models returned unexpected results");
+        }
+        const auto text_load = text_handled_failing_engine.load_dmn_model(orion::bench::make_large_text_handled_failing_dmn());
+        if (!text_load) throw std::runtime_error("Failed to load large text-handled benchmark model");
+        const auto text_output = text_handled_failing_engine.evaluate(nlohmann::json::object());
+        if (!text_output.contains("textHandled") || !text_output.at("textHandled").is_null())
+        {
+            throw std::runtime_error("Large text-handled benchmark model returned " + text_output.dump().substr(0, 200));
+        }
     }
 
     void probe_allocations()
@@ -374,6 +401,18 @@ private:
             benchmark::DoNotOptimize(function_entries_engine.evaluate(function_entries_input));
         });
         function_entries_bytes_per_iter = t_probe_bytes;
+        large_context_failing_largest_alloc = largest_allocation_of([this] {
+            benchmark::DoNotOptimize(large_context_failing_engine.evaluate(large_context_input));
+        });
+        large_context_failing_bytes_per_iter = t_probe_bytes;
+        largest_allocation_of([this] {
+            benchmark::DoNotOptimize(large_context_succeeding_engine.evaluate(large_context_input));
+        });
+        large_context_succeeding_bytes_per_iter = t_probe_bytes;
+        text_handled_failing_largest_alloc = largest_allocation_of([this] {
+            benchmark::DoNotOptimize(text_handled_failing_engine.evaluate(nlohmann::json::object()));
+        });
+        text_handled_failing_bytes_per_iter = t_probe_bytes;
         orion::bre::feel::Lexer lexer;
         std::size_t token_count = 0;
         large_tokenize_largest_alloc = largest_allocation_of([&] {
@@ -546,6 +585,91 @@ static void BM_Feel_Eval_Compare_Allocs(benchmark::State& state)
     }
 }
 
+// Same large boxed context with a failing and a succeeding result entry: the failure path must cost
+// about the same as the success path.
+static void register_large_boxed_context_benchmarks(LazyProfileFixtures& fixtures)
+{
+    benchmark::RegisterBenchmark("BM_LargeBoxedContext_Failing", [&fixtures](benchmark::State& state) {
+        auto& profile = fixtures.get();
+        for (auto _ : state)
+        {
+            auto result = profile.large_context_failing_engine.evaluate(profile.large_context_input);
+            benchmark::DoNotOptimize(result);
+        }
+        if (!t_tracking)
+        {
+            state.counters["largest_alloc_bytes"] = static_cast<double>(profile.large_context_failing_largest_alloc);
+            state.counters["allocated_bytes_per_iter"] = static_cast<double>(profile.large_context_failing_bytes_per_iter);
+        }
+    });
+    benchmark::RegisterBenchmark("BM_LargeBoxedContext_Succeeding", [&fixtures](benchmark::State& state) {
+        auto& profile = fixtures.get();
+        for (auto _ : state)
+        {
+            auto result = profile.large_context_succeeding_engine.evaluate(profile.large_context_input);
+            benchmark::DoNotOptimize(result);
+        }
+        if (!t_tracking)
+        {
+            state.counters["allocated_bytes_per_iter"] = static_cast<double>(profile.large_context_succeeding_bytes_per_iter);
+        }
+    });
+}
+
+// Same large expression as a text-handled form (trailing selector): the failure comes after the whole text is parsed.
+static void register_large_text_handled_benchmark(LazyProfileFixtures& fixtures)
+{
+    benchmark::RegisterBenchmark("BM_LargeTextHandled_Failing", [&fixtures](benchmark::State& state) {
+        auto& profile = fixtures.get();
+        const nlohmann::json input = nlohmann::json::object();
+        for (auto _ : state)
+        {
+            auto result = profile.text_handled_failing_engine.evaluate(input);
+            benchmark::DoNotOptimize(result);
+        }
+        if (!t_tracking)
+        {
+            state.counters["largest_alloc_bytes"] = static_cast<double>(profile.text_handled_failing_largest_alloc);
+            state.counters["allocated_bytes_per_iter"] = static_cast<double>(profile.text_handled_failing_bytes_per_iter);
+        }
+    });
+}
+
+static void register_large_expression_tokenize_benchmark(LazyProfileFixtures& fixtures)
+{
+    benchmark::RegisterBenchmark("BM_LargeExpressionTokenize_Allocs", [&fixtures](benchmark::State& state) {
+        auto& profile = fixtures.get();
+        orion::bre::feel::Lexer lexer;
+        for (auto _ : state)
+        {
+            auto tokens = lexer.tokenize(profile.large_expression);
+            benchmark::DoNotOptimize(tokens);
+        }
+        if (!t_tracking)
+        {
+            state.counters["largest_alloc_bytes"] = static_cast<double>(profile.large_tokenize_largest_alloc);
+            state.counters["allocated_bytes_per_iter"] = static_cast<double>(profile.large_tokenize_bytes_per_iter);
+            state.counters["chars_per_token"] = profile.large_expression_chars_per_token;
+        }
+    });
+}
+
+static void register_function_entries_benchmark(LazyProfileFixtures& fixtures)
+{
+    benchmark::RegisterBenchmark("BM_DecisionTableFunctionEntries", [&fixtures](benchmark::State& state) {
+        auto& profile = fixtures.get();
+        for (auto _ : state)
+        {
+            auto result = profile.function_entries_engine.evaluate(profile.function_entries_input);
+            benchmark::DoNotOptimize(result);
+        }
+        if (!t_tracking)
+        {
+            state.counters["allocated_bytes_per_iter"] = static_cast<double>(profile.function_entries_bytes_per_iter);
+        }
+    });
+}
+
 static void register_profile_benchmarks(LazyProfileFixtures& fixtures)
 {
     // Counter maps allocate, so they are filled only in passes the MemoryManager does not track.
@@ -564,33 +688,10 @@ static void register_profile_benchmarks(LazyProfileFixtures& fixtures)
     };
     benchmark::RegisterBenchmark("BM_BoxedContextFilterChain_Timing", evaluate_boxed_context);
     benchmark::RegisterBenchmark("BM_BoxedContextFilterChain_Allocs", evaluate_boxed_context);
-    benchmark::RegisterBenchmark("BM_DecisionTableFunctionEntries", [&fixtures](benchmark::State& state) {
-        auto& profile = fixtures.get();
-        for (auto _ : state)
-        {
-            auto result = profile.function_entries_engine.evaluate(profile.function_entries_input);
-            benchmark::DoNotOptimize(result);
-        }
-        if (!t_tracking)
-        {
-            state.counters["allocated_bytes_per_iter"] = static_cast<double>(profile.function_entries_bytes_per_iter);
-        }
-    });
-    benchmark::RegisterBenchmark("BM_LargeExpressionTokenize_Allocs", [&fixtures](benchmark::State& state) {
-        auto& profile = fixtures.get();
-        orion::bre::feel::Lexer lexer;
-        for (auto _ : state)
-        {
-            auto tokens = lexer.tokenize(profile.large_expression);
-            benchmark::DoNotOptimize(tokens);
-        }
-        if (!t_tracking)
-        {
-            state.counters["largest_alloc_bytes"] = static_cast<double>(profile.large_tokenize_largest_alloc);
-            state.counters["allocated_bytes_per_iter"] = static_cast<double>(profile.large_tokenize_bytes_per_iter);
-            state.counters["chars_per_token"] = profile.large_expression_chars_per_token;
-        }
-    });
+    register_function_entries_benchmark(fixtures);
+    register_large_expression_tokenize_benchmark(fixtures);
+    register_large_boxed_context_benchmarks(fixtures);
+    register_large_text_handled_benchmark(fixtures);
 }
 
 // =============================================================================

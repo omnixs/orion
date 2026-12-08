@@ -20,6 +20,7 @@
 #include <orion/api/logger.hpp>
 #include <orion/bre/bkm_manager.hpp>
 #include <orion/bre/feel/evaluator.hpp>
+#include "failure_path.hpp"
 #include "orion/bre/contract_violation.hpp"
 #include <new>
 
@@ -130,7 +131,7 @@ namespace orion::bre
             catch (const std::exception& e)
             {
                 // Same error as feel::Evaluator::evaluate() reports for the text path
-                throw std::runtime_error(std::string("FEEL expression evaluation failed: ").append(expression_text) + " - " + e.what());
+                throw std::runtime_error(feel::make_evaluation_failure_message(expression_text, e.what()));
             }
             return coerce_bkm_result(std::move(result), *this);
         }

@@ -23,6 +23,7 @@
 #include <orion/bre/feel/lexer.hpp>
 #include <orion/bre/feel/parser.hpp>
 #include <orion/bre/feel/evaluator.hpp>
+#include "failure_path.hpp"
 #include <orion/bre/type_validator.hpp>
 #include <rapidxml/rapidxml.hpp>  // Use RapidXML instead of TinyXML2
 
@@ -1362,6 +1363,7 @@ namespace orion::bre
             
             // Phase 3: Pre-parse expression as AST for performance (cache during model load)
             ld->expression_ast = tryParseExpressionToAST(expression);
+            ld->text_fallback = needs_bkm_text_path(expression);
             
             if (ld && ld->name.empty()) [[unlikely]]
             {

@@ -33,6 +33,7 @@
 #include <algorithm>
 #include <orion/bre/bkm_manager.hpp>
 #include <orion/bre/feel/evaluator.hpp>
+#include "bre/failure_path.hpp"
 #include <orion/bre/feel/lexer.hpp>
 #include <orion/bre/feel/parser.hpp>
 #include <orion/bre/ast_node.hpp>
@@ -135,6 +136,7 @@ namespace orion
                             auto tokens = lexer.tokenize(literalDec->expression_text);
                             bre::feel::Parser parser;
                             literalDec->expression_ast = parser.parse(tokens);
+                            literalDec->text_fallback = bre::needs_bkm_text_path(literalDec->expression_text);
                         }
                         catch (const exception&)
                         {
