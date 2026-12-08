@@ -26,14 +26,24 @@
 #include <algorithm>
 #include <charconv>
 #include <iostream>
+#include <new>
 #include "common/util.hpp" // added for orion::common::trim, split
 
 namespace orion::bre::feel {
-    static std::string unquote(std::string str)
+    static std::string_view unquote_view(std::string_view str)
     {
         if (str.size() >= 2 && ((str.front() == '"' && str.back() == '"') || (str.front() == '\'' && str.back() == '\'')))
         {
             return str.substr(1, str.size() - 2);
+        }
+        return str;
+    }
+
+    static std::string unquote(std::string str)
+    {
+        if (const std::string_view inner = unquote_view(str); inner.size() != str.size())
+        {
+            return std::string(inner);
         }
         return str;
     }
@@ -51,6 +61,16 @@ namespace orion::bre::feel {
             return true;
         }
         return false;
+    }
+
+    // Text form of a FEEL function-call result as used in unary test comparisons
+    static std::string feel_result_text(const nlohmann::json& result)
+    {
+        if (result.is_string()) {
+            return result.get<std::string>();  // Avoid quotes around strings
+        }
+        // For all other types (int, float, bool, null, objects, arrays), dump() handles formatting correctly
+        return result.dump();
     }
 
     // Helper: Evaluate FEEL expressions (typically function calls)
@@ -75,14 +95,7 @@ namespace orion::bre::feel {
         
         feel::RegexCache regex_cache;
         orion::bre::EvaluationContext eval_ctx(regex_cache);
-        nlohmann::json result = ast->evaluate(nlohmann::json::object(), eval_ctx);
-        
-        // Convert result to string representation
-        if (result.is_string()) {
-            return result.get<std::string>();  // Avoid quotes around strings
-        }
-        // For all other types (int, float, bool, null, objects, arrays), dump() handles formatting correctly
-        return result.dump();
+        return feel_result_text(ast->evaluate(nlohmann::json::object(), eval_ctx));
     }
 
     static bool parse_number(std::string_view str, double& out)
@@ -108,16 +121,13 @@ namespace orion::bre::feel {
         return 0;
     }
 
-    // Main dispatcher for numeric and temporal values, with lexical fallback.
-    static int cmp_values(std::string_view lhs, std::string_view rhs)
+    // Main dispatcher for numeric and temporal values, with lexical fallback. Both operands are already
+    // evaluated (function calls resolved to their text).
+    static int cmp_evaluated(std::string_view lhs_evaluated, std::string_view rhs_evaluated)
     {
-        // Evaluate any FEEL function calls first (e.g., duration("PT31H"))
-        std::string lhs_evaluated = evaluate_feel_functions(lhs);
-        std::string rhs_evaluated = evaluate_feel_functions(rhs);
-        
         // Unquote string literals for comparison
-        std::string lhs_unquoted = unquote(lhs_evaluated);
-        std::string rhs_unquoted = unquote(rhs_evaluated);
+        const std::string_view lhs_unquoted = unquote_view(lhs_evaluated);
+        const std::string_view rhs_unquoted = unquote_view(rhs_evaluated);
         
         // Try numeric comparison
         double num_lhs = 0.0;
@@ -138,6 +148,14 @@ namespace orion::bre::feel {
         if (lhs_unquoted > rhs_unquoted) { return 1;
 }
         return 0;
+    }
+
+    static int cmp_values(std::string_view lhs, std::string_view rhs)
+    {
+        // Evaluate any FEEL function calls first (e.g., duration("PT31H"))
+        const std::string lhs_evaluated = evaluate_feel_functions(lhs);
+        const std::string rhs_evaluated = evaluate_feel_functions(rhs);
+        return cmp_evaluated(lhs_evaluated, rhs_evaluated);
     }
 
     static bool match_single_literal(std::string_view test, std::string_view cand)
@@ -377,42 +395,227 @@ namespace orion::bre::feel {
         classify(*this);
     }
 
+    namespace
+    {
+        constexpr bool has_call(std::string_view text) noexcept
+        {
+            return text.find('(') != std::string_view::npos;
+        }
+
+        // Parsed once at model load; the text is the bound as unary_test_matches() would evaluate it.
+        // Returns nullptr when the bound does not parse (it then keeps failing at evaluation, as before).
+        std::unique_ptr<ASTNode> parse_call_bound(std::string_view text)
+        {
+            try
+            {
+                Lexer lexer;
+                const std::string owned(text); // tokens are views into the text
+                auto tokens = lexer.tokenize(owned);
+                Parser parser;
+                return parser.parse(tokens);
+            }
+            catch (const std::bad_alloc&)
+            {
+                throw;
+            }
+            catch (const std::exception&)
+            {
+                return nullptr;
+            }
+        }
+    } // namespace
+
+    std::optional<CompiledUnaryTests::Item> CompiledUnaryTests::compile_call_bounds(const std::string& item)
+    {
+        auto make_bound = [](std::string_view text, bool& ok) {
+            Bound bound;
+            bound.text = orion::common::trim(text);
+            if (has_call(bound.text))
+            {
+                bound.ast = parse_call_bound(bound.text);
+                ok = ok && bound.ast != nullptr;
+            }
+            return bound;
+        };
+
+        if (auto match = match_comparison_pattern(item))
+        {
+            bool ok = true;
+            Comparison comparison;
+            comparison.text = item;
+            const std::string_view oper = match.get<1>().to_view();
+            comparison.op = oper == "<"    ? CompareOp::Less
+                            : oper == "<=" ? CompareOp::LessEqual
+                            : oper == ">"  ? CompareOp::Greater
+                            : oper == ">=" ? CompareOp::GreaterEqual
+                                           : CompareOp::Equal;
+            comparison.rhs = make_bound(match.get<2>().to_view(), ok);
+            if (ok && comparison.rhs.ast) return Item(std::move(comparison));
+            return std::nullopt;
+        }
+        if (auto match = match_range_pattern(item))
+        {
+            bool ok = true;
+            Range range;
+            range.text = item;
+            range.include_lower = match.get<1>().to_view() == "[";
+            range.include_upper = match.get<4>().to_view() == "]";
+            range.lower = make_bound(match.get<2>().to_view(), ok);
+            range.upper = make_bound(match.get<3>().to_view(), ok);
+            if (ok && (range.lower.ast || range.upper.ast)) return Item(std::move(range));
+        }
+        return std::nullopt;
+    }
+
+    CompiledUnaryTests::Item CompiledUnaryTests::compile_item(std::string item)
+    {
+        const bool literal = !item.empty() && item != "-" && !not_test_open_paren(item) &&
+                             !match_comparison_pattern(item) && !match_range_pattern(item);
+        if (!literal)
+        {
+            if (auto bounds = compile_call_bounds(item)) return std::move(*bounds);
+            return item;
+        }
+        Literal lit;
+        lit.text = unquote(std::move(item));
+        classify(lit);
+        return lit;
+    }
+
     std::optional<CompiledUnaryTests> CompiledUnaryTests::compile(std::string_view test)
     {
-        // Only lists take the match_list() route in unary_test_matches()
+        // Lists take the match_list() route in unary_test_matches(); a single test is compiled
+        // only when it has function-call bounds to parse.
         std::string trimmed = orion::common::trim(test);
-        if (not_test_open_paren(trimmed) || trimmed.find(',') == std::string::npos)
+        if (not_test_open_paren(trimmed))
         {
             return std::nullopt;
         }
 
         CompiledUnaryTests compiled;
-        for (const auto& part : orion::common::split(trimmed, ','))
+        if (trimmed.find(',') == std::string::npos)
         {
-            std::string item = orion::common::trim(part);
-            const bool literal = !item.empty() && item != "-" && !not_test_open_paren(item) &&
-                                 !match_comparison_pattern(item) && !match_range_pattern(item);
-            if (!literal)
+            auto bounds = compile_call_bounds(trimmed);
+            if (!bounds) return std::nullopt;
+            compiled.items_.push_back(std::move(*bounds));
+        }
+        else
+        {
+            for (const auto& part : orion::common::split(trimmed, ','))
             {
-                compiled.items_.emplace_back(std::move(item));
-                continue;
+                compiled.items_.push_back(compile_item(orion::common::trim(part)));
             }
-            Literal lit;
-            lit.text = unquote(std::move(item));
-            classify(lit);
-            compiled.items_.emplace_back(std::move(lit));
         }
         return compiled;
     }
 
+    namespace
+    {
+        // Text of an evaluated bound. A function call runs with the caller's context in `input`, or in an
+        // empty scope that is created only here, so matching without calls never allocates one.
+        std::string evaluate_bound_text(const std::string& text, const ASTNode* ast,
+                                        const EvaluationContext* eval_ctx, const nlohmann::json* input)
+        {
+            if (ast == nullptr) return text;
+            if (input != nullptr) return feel_result_text(ast->evaluate(*input, *eval_ctx));
+            return feel_result_text(ast->evaluate(nlohmann::json::object(), *eval_ctx));
+        }
+
+        // Comparison and range tests never equal a literal other than their own text, which is the only
+        // thing unary_test_matches() falls back to once the comparison or range is false.
+        bool equals_own_text(const std::string& text, const UnaryCandidate& candidate)
+        {
+            return unquote_view(text) == candidate.text;
+        }
+    } // namespace
+
+    bool CompiledUnaryTests::comparison_matches(const Comparison& comparison, std::string_view lhs,
+                                                const UnaryCandidate& candidate, const EvalScope& scope)
+    {
+        const std::string rhs = evaluate_bound_text(comparison.rhs.text, comparison.rhs.ast.get(), scope.ctx, scope.input);
+        const int result = cmp_evaluated(lhs, rhs);
+        switch (comparison.op)
+        {
+            case CompareOp::Less: if (result < 0) return true; break;
+            case CompareOp::LessEqual: if (result <= 0) return true; break;
+            case CompareOp::Greater: if (result > 0) return true; break;
+            case CompareOp::GreaterEqual: if (result >= 0) return true; break;
+            case CompareOp::Equal: if (result == 0) return true; break;
+        }
+        return equals_own_text(comparison.text, candidate);
+    }
+
+    bool CompiledUnaryTests::range_matches(const Range& range, std::string_view lhs,
+                                           const UnaryCandidate& candidate, const EvalScope& scope)
+    {
+        const std::string lower = evaluate_bound_text(range.lower.text, range.lower.ast.get(), scope.ctx, scope.input);
+        const int cmp_lower = cmp_evaluated(lhs, lower);
+        const std::string upper = evaluate_bound_text(range.upper.text, range.upper.ast.get(), scope.ctx, scope.input);
+        const int cmp_upper = cmp_evaluated(lhs, upper);
+        const bool left_ok = range.include_lower ? (cmp_lower >= 0) : (cmp_lower > 0);
+        const bool right_ok = range.include_upper ? (cmp_upper <= 0) : (cmp_upper < 0);
+        return (left_ok && right_ok) || equals_own_text(range.text, candidate);
+    }
+
+    bool CompiledUnaryTests::item_matches(const Item& item, const UnaryCandidate& candidate, const EvalScope& scope)
+    {
+        if (const auto* lit = std::get_if<Literal>(&item))
+        {
+            return literal_matches(*lit, candidate);
+        }
+        if (const auto* text = std::get_if<std::string>(&item))
+        {
+            return unary_test_matches(*text, candidate.raw);
+        }
+
+        // The candidate keeps its legacy treatment: text that contains a call is evaluated as FEEL.
+        const bool candidate_has_call = has_call(candidate.raw);
+        const std::string lhs_storage = candidate_has_call ? evaluate_feel_functions(candidate.raw) : std::string();
+        const std::string_view lhs = candidate_has_call ? std::string_view(lhs_storage) : std::string_view(candidate.raw);
+
+        if (const auto* comparison = std::get_if<Comparison>(&item))
+        {
+            return comparison_matches(*comparison, lhs, candidate, scope);
+        }
+        return range_matches(std::get<Range>(item), lhs, candidate, scope);
+    }
+
+    bool CompiledUnaryTests::matches_impl(const UnaryCandidate& candidate, const EvalScope& scope) const
+    {
+        return std::ranges::any_of(items_, [&](const Item& item) {
+            return item_matches(item, candidate, scope);
+        });
+    }
+
+    bool CompiledUnaryTests::has_call_bounds() const noexcept
+    {
+        return std::ranges::any_of(items_, [](const Item& item) {
+            if (const auto* comparison = std::get_if<Comparison>(&item)) return comparison->rhs.ast != nullptr;
+            if (const auto* range = std::get_if<Range>(&item))
+            {
+                return range->lower.ast != nullptr || range->upper.ast != nullptr;
+            }
+            return false;
+        });
+    }
+
+    bool CompiledUnaryTests::matches(const UnaryCandidate& candidate, const EvaluationContext& eval_ctx) const
+    {
+        return matches_impl(candidate, EvalScope{&eval_ctx, nullptr});
+    }
+
+    bool CompiledUnaryTests::matches(const UnaryCandidate& candidate, const EvaluationContext& eval_ctx,
+                                     const nlohmann::json& input) const
+    {
+        return matches_impl(candidate, EvalScope{&eval_ctx, &input});
+    }
+
     bool CompiledUnaryTests::matches(const UnaryCandidate& candidate) const
     {
-        return std::ranges::any_of(items_, [&](const auto& item) {
-            if (const auto* lit = std::get_if<Literal>(&item))
-            {
-                return literal_matches(*lit, candidate);
-            }
-            return unary_test_matches(std::get<std::string>(item), candidate.raw);
-        });
+        if (!has_call_bounds()) return matches_impl(candidate, EvalScope{});
+
+        RegexCache regex_cache;
+        const EvaluationContext eval_ctx(regex_cache);
+        return matches_impl(candidate, EvalScope{&eval_ctx, nullptr});
     }
 }

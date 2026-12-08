@@ -58,6 +58,23 @@ namespace orion::bre
         bool unresolved_names_are_null = false;
 
         /**
+         * @brief Hard limit for nested BKM invocations (recursion and mutual recursion between BKMs)
+         *
+         * Every BKM call evaluates its body on the caller's stack, so an unbounded self-call ends in a
+         * stack overflow, which cannot be caught. The default allows legitimate recursion with a wide margin
+         * on a 1 MB stack in release builds (about 50 levels of a simple body fit; debug builds use about
+         * 40 KB per level, so they overflow near 23). Hosts with larger or smaller thread stacks can change
+         * it per evaluation. The limit only bounds stack depth; recursion that branches can still take long.
+         */
+        static constexpr unsigned DEFAULT_MAX_BKM_DEPTH = 32;
+
+        /// Current BKM nesting depth; raised by BusinessKnowledgeModel::invoke for the body it evaluates
+        unsigned bkm_depth = 0;
+
+        /// Largest BKM nesting depth before invocation fails with std::runtime_error
+        unsigned max_bkm_depth = DEFAULT_MAX_BKM_DEPTH;
+
+        /**
          * @brief Construct evaluation context with required resources
          * @param cache Reference to engine's regex cache (must outlive this context)
          */

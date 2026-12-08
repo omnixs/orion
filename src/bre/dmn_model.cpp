@@ -175,7 +175,7 @@ namespace orion::bre
             {
                 const auto& compiled = *rule.inputEntries_compiled[index];
                 return std::ranges::any_of(column_candidates(col), [&](const feel::UnaryCandidate& candidate) {
-                    return compiled.matches(candidate);
+                    return compiled.matches(candidate, eval_ctx, input);
                 });
             }
 

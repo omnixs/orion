@@ -225,52 +225,70 @@ namespace orion::bre::feel {
     {
     }
 
+    bool RegexCache::touch_if_cached(const std::string& key)
+    {
+        {
+            std::shared_lock<std::shared_mutex> lock(mutex_);
+            const auto it = cache_.find(key);
+            if (it == cache_.end()) {
+                return false;
+            }
+            if (it->second.second == access_order_.begin()) {
+                return true; // Already the most recently used entry
+            }
+        }
+
+        // LRU order is only a heuristic: under contention keep the current order instead of
+        // serializing every cache hit behind an exclusive lock.
+        std::unique_lock<std::shared_mutex> lock(mutex_, std::try_to_lock);
+        if (lock.owns_lock()) {
+            if (const auto it = cache_.find(key); it != cache_.end()) {
+                access_order_.splice(access_order_.begin(), access_order_, it->second.second);
+            }
+        }
+        return true;
+    }
+
+    void RegexCache::insert_if_absent(const std::string& key, CompiledRegex copy)
+    {
+        std::unique_lock<std::shared_mutex> lock(mutex_);
+        if (cache_.contains(key)) {
+            return; // Another thread cached it between our lookup and now
+        }
+        if (cache_.size() >= max_size_) {
+            evict_lru();
+        }
+
+        access_order_.push_front(key);
+        try {
+            cache_.emplace(key, std::make_pair(std::move(copy), access_order_.begin()));
+        } catch (...) {
+            access_order_.pop_front();
+            throw;
+        }
+    }
+
     std::optional<CompiledRegex> RegexCache::get_or_compile(std::string_view pattern, std::string_view flags)
     {
         // Create cache key from pattern + flags (flags affect compilation)
         std::string pattern_key(pattern);
         pattern_key += "\0"; // Null separator
         pattern_key += flags;
-        
-        {
-            // Use shared_lock for read-only cache lookup (allows concurrent reads)
-            std::shared_lock<std::shared_mutex> lock(mutex_);
-            
-            // Check if pattern is in cache
-            auto it = cache_.find(pattern_key);
-            if (it != cache_.end()) {
-                // Move to front of access_order_ (most recently used)
-                access_order_.splice(access_order_.begin(), access_order_, it->second.second);
-                
-                // Return a compiled copy (PCRE2 code objects are thread-safe for matching)
-                // However, our CompiledRegex is move-only, so we need to recompile
-                // Alternative: make CompiledRegex copyable by sharing the pcre2_code via shared_ptr
-                // For now, return by recompiling (we can optimize this later if needed)
-                return CompiledRegex::compile(pattern, flags);
-            }
-        }
-        
-        // Not in cache - compile it
+
+        // CompiledRegex is move-only, so the cache cannot hand out its stored copy:
+        // every caller receives its own freshly compiled regex
         auto compiled = CompiledRegex::compile(pattern, flags);
         if (!compiled) {
             // Invalid pattern or invalid flags
             return std::nullopt;
         }
-        
-        {
-            // Use unique_lock for cache modification (exclusive access)
-            std::unique_lock<std::shared_mutex> lock(mutex_);
-            
-            // Evict if at capacity
-            if (cache_.size() >= max_size_) {
-                evict_lru();
+
+        if (!touch_if_cached(pattern_key)) {
+            // Compile the cache's copy outside the lock
+            if (auto copy = CompiledRegex::compile(pattern, flags)) {
+                insert_if_absent(pattern_key, std::move(*copy));
             }
-            
-            // Add to cache
-            access_order_.push_front(pattern_key);
-            cache_.emplace(pattern_key, std::make_pair(CompiledRegex::compile(pattern, flags).value(), access_order_.begin()));
         }
-        
         return compiled;
     }
 

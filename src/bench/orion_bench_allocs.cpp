@@ -334,6 +334,9 @@ struct ProfileFixtures
     nlohmann::json boxed_context_input = orion::bench::make_boxed_context_filter_input();
     orion::api::BusinessRulesEngine function_entries_engine;
     nlohmann::json function_entries_input{{"elapsed", "PT20H"}};
+    orion::api::BusinessRulesEngine bkm_engine;
+    nlohmann::json bkm_input{{"baseValue", 10}};
+    std::int64_t bkm_bytes_per_iter = 0;
     std::string large_expression = orion::bench::make_large_context_expression();
     orion::api::BusinessRulesEngine large_context_failing_engine;
     orion::api::BusinessRulesEngine large_context_succeeding_engine;
@@ -372,6 +375,17 @@ private:
             throw std::runtime_error("Function-entry benchmark model returned " + function_output.dump());
         }
 
+        if (!bkm_engine.load_dmn_model(orion::bench::k_bkm_literal_decisions_dmn))
+        {
+            throw std::runtime_error("Failed to load BKM benchmark model");
+        }
+        const auto bkm_output = bkm_engine.evaluate(bkm_input);
+        if (bkm_output.value("firstResult", 0) != 11 || bkm_output.value("secondResult", 0) != 12 ||
+            bkm_output.value("thirdResult", 0) != 20)
+        {
+            throw std::runtime_error("BKM benchmark model returned " + bkm_output.dump());
+        }
+
         if (!large_context_failing_engine.load_dmn_model(orion::bench::make_large_boxed_context_dmn(true)) ||
             !large_context_succeeding_engine.load_dmn_model(orion::bench::make_large_boxed_context_dmn(false)))
         {
@@ -401,6 +415,10 @@ private:
             benchmark::DoNotOptimize(function_entries_engine.evaluate(function_entries_input));
         });
         function_entries_bytes_per_iter = t_probe_bytes;
+        largest_allocation_of([this] {
+            benchmark::DoNotOptimize(bkm_engine.evaluate(bkm_input));
+        });
+        bkm_bytes_per_iter = t_probe_bytes;
         large_context_failing_largest_alloc = largest_allocation_of([this] {
             benchmark::DoNotOptimize(large_context_failing_engine.evaluate(large_context_input));
         });
@@ -670,6 +688,22 @@ static void register_function_entries_benchmark(LazyProfileFixtures& fixtures)
     });
 }
 
+static void register_bkm_benchmark(LazyProfileFixtures& fixtures)
+{
+    benchmark::RegisterBenchmark("BM_BkmLiteralDecisions", [&fixtures](benchmark::State& state) {
+        auto& profile = fixtures.get();
+        for (auto _ : state)
+        {
+            auto result = profile.bkm_engine.evaluate(profile.bkm_input);
+            benchmark::DoNotOptimize(result);
+        }
+        if (!t_tracking)
+        {
+            state.counters["allocated_bytes_per_iter"] = static_cast<double>(profile.bkm_bytes_per_iter);
+        }
+    });
+}
+
 static void register_profile_benchmarks(LazyProfileFixtures& fixtures)
 {
     // Counter maps allocate, so they are filled only in passes the MemoryManager does not track.
@@ -689,6 +723,7 @@ static void register_profile_benchmarks(LazyProfileFixtures& fixtures)
     benchmark::RegisterBenchmark("BM_BoxedContextFilterChain_Timing", evaluate_boxed_context);
     benchmark::RegisterBenchmark("BM_BoxedContextFilterChain_Allocs", evaluate_boxed_context);
     register_function_entries_benchmark(fixtures);
+    register_bkm_benchmark(fixtures);
     register_large_expression_tokenize_benchmark(fixtures);
     register_large_boxed_context_benchmarks(fixtures);
     register_large_text_handled_benchmark(fixtures);

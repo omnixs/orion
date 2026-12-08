@@ -151,10 +151,10 @@ namespace orion
                 // Let all exceptions propagate - caller should handle DRG construction errors
                 pimpl->drg_evaluator_ = std::make_unique<DRGEvaluator>(std::move(model.decisions));
 
-                // Parse all Business Knowledge Models using BKMManager
+                // Parse all Business Knowledge Models using BKMManager. BKMs whose logic is not
+                // supported are skipped (and logged); they must not reject the whole model.
                 string temp_error;
                 pimpl->bkm_manager_.load_bkm_from_dmn(dmn_xml, temp_error, "");
-                // BKM parsing is optional, continue if none found
 
                 return {};
             }
@@ -173,8 +173,7 @@ nlohmann::json BusinessRulesEngine::evaluate(const nlohmann::json& input) const
         {
             json results = json::object();
             bre::EvaluationContext eval_ctx{pimpl->regex_cache_};
-            auto bkm_map = pimpl->bkm_manager_.create_bkm_map();
-            eval_ctx.bkm_map = &bkm_map;
+            eval_ctx.bkm_map = &pimpl->bkm_manager_.bkm_map();
             
             if (pimpl->drg_evaluator_)
             {
@@ -391,8 +390,7 @@ nlohmann::json BusinessRulesEngine::evaluate(const nlohmann::json& input) const
             
             try
             {
-                auto bkm_map = bkm_manager_.create_bkm_map();
-                result = it->second->evaluate(input, bkm_map, eval_ctx);
+                result = it->second->evaluate(input, bkm_manager_.bkm_map(), eval_ctx);
                 return true;  // Success - result is valid
             }
             catch (const exception&)

@@ -58,6 +58,8 @@ namespace orion::bre
     class BKMManager
     {
     public:
+        using BkmMap = std::map<std::string, const BusinessKnowledgeModel*, std::less<>>;
+
         /**
          * @brief Parse and add BKM from DMN XML
          * @param dmn_xml The DMN XML content
@@ -119,13 +121,23 @@ namespace orion::bre
         void clear();
 
         /**
-         * @brief Create a pointer-view map of BKMs for evaluation contexts
-         * @return Map of BKM name to const BKM pointer (no deep copy)
+         * @brief Map of BKM name to const BKM pointer for evaluation contexts
+         *
+         * Maintained by add_bkm/remove_bkm/clear, so it is immutable while evaluating and
+         * can be shared by concurrent const evaluations. Invalidated by any mutating call.
          */
-        [[nodiscard]] std::map<std::string, const BusinessKnowledgeModel*, std::less<>> create_bkm_map() const;
+        [[nodiscard]] const BkmMap& bkm_map() const noexcept;
+
+        /**
+         * @brief Create a copy of the pointer-view map of BKMs
+         * @return Map of BKM name to const BKM pointer (no deep copy of the models)
+         * @note Prefer bkm_map(), which does not allocate
+         */
+        [[nodiscard]] BkmMap create_bkm_map() const;
 
     private:
         std::map<std::string, std::unique_ptr<BusinessKnowledgeModel>, std::less<>> bkms_;
+        BkmMap bkm_map_; ///< Non-owning view of bkms_, kept in sync by every mutator
     };
 
     /**
