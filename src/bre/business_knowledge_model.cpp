@@ -89,6 +89,16 @@ namespace orion::bre
             THROW_CONTRACT_VIOLATION("BKM logic cannot be empty");
         }
 
+        // A runaway self-call would overflow the stack, which cannot be caught, so fail with an error first.
+        if (eval_ctx.bkm_depth >= eval_ctx.max_bkm_depth) [[unlikely]]
+        {
+            constexpr size_t max_name_length = 256;
+            std::string message("BKM invocation nested too deeply (limit ");
+            message.append(std::to_string(eval_ctx.max_bkm_depth)).append("): ");
+            message.append(std::string_view(name).substr(0, max_name_length));
+            throw std::runtime_error(message);
+        }
+
         // DMN 1.5 flexible parameter handling: BKMs can accept variable arguments
         // Some DMN TCK tests may have BKMs with flexible parameter counts
         if (!parameters.empty() && args.size() != parameters.size()) [[unlikely]]
@@ -113,6 +123,8 @@ namespace orion::bre
 
         EvaluationContext bkm_eval_ctx(eval_ctx.regex_cache);
         bkm_eval_ctx.bkm_map = &available_bkms;
+        bkm_eval_ctx.bkm_depth = eval_ctx.bkm_depth + 1;
+        bkm_eval_ctx.max_bkm_depth = eval_ctx.max_bkm_depth;
         if (decision_table)
         {
             return coerce_bkm_result(decision_table->evaluate(bkm_context, bkm_eval_ctx), *this);

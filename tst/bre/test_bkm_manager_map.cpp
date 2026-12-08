@@ -7,9 +7,12 @@
 #include <boost/test/unit_test.hpp>
 #include <orion/api/engine.hpp>
 #include <orion/bre/bkm_manager.hpp>
+#include <orion/bre/feel/regex_cache.hpp>
 #include <nlohmann/json.hpp>
 #include <memory>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace
 {
@@ -19,6 +22,12 @@ std::unique_ptr<orion::bre::BusinessKnowledgeModel> make_bkm(const std::string& 
     bkm->name = name;
     bkm->expression_text = expression;
     return bkm;
+}
+
+// The error BusinessKnowledgeModel::invoke raises when BKM calls nest beyond the limit
+bool is_depth_limit_error(const std::runtime_error& error)
+{
+    return std::string_view(error.what()).find("nested too deeply") != std::string_view::npos;
 }
 } // namespace
 
@@ -127,6 +136,81 @@ BOOST_AUTO_TEST_CASE(decision_table_call_bounds_can_read_outer_inputs_in_a_bkm)
     orion::api::BusinessRulesEngine engine;
     BOOST_REQUIRE(engine.load_dmn_model(model).has_value());
     BOOST_CHECK_EQUAL(engine.evaluate(nlohmann::json{{"candidate", 6}, {"surcharge", 5}}).at("result"), "matched");
+}
+
+BOOST_AUTO_TEST_CASE(bkm_recursion_stops_at_the_depth_limit)
+{
+    std::string error;
+    auto countdown = orion::bre::parse_business_knowledge_model(R"(
+<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" namespace="test">
+  <businessKnowledgeModel name="countdown"><encapsulatedLogic><formalParameter name="n"/>
+    <literalExpression><text>if n = 0 then 0 else countdown(n - 1)</text></literalExpression>
+  </encapsulatedLogic></businessKnowledgeModel>
+</definitions>)", "countdown", error);
+    BOOST_REQUIRE_MESSAGE(countdown != nullptr, error);
+
+    orion::bre::BKMManager manager;
+    manager.add_bkm(std::move(countdown));
+    orion::bre::feel::RegexCache regex_cache;
+    orion::bre::EvaluationContext eval_ctx(regex_cache);
+    eval_ctx.bkm_map = &manager.bkm_map();
+    eval_ctx.max_bkm_depth = 6;
+
+    // countdown(5) invokes the BKM six times (depth 0..5), which the limit allows; one more level does not
+    BOOST_CHECK_EQUAL(manager.invoke_bkm("countdown", {5}, nlohmann::json::object(), eval_ctx), 0);
+    BOOST_CHECK_EXCEPTION(static_cast<void>(manager.invoke_bkm("countdown", {6}, nlohmann::json::object(), eval_ctx)),
+                          std::runtime_error, is_depth_limit_error);
+    // The limit is per call chain: the failed call leaves nothing behind
+    BOOST_CHECK_EQUAL(manager.invoke_bkm("countdown", {5}, nlohmann::json::object(), eval_ctx), 0);
+    BOOST_CHECK_EQUAL(eval_ctx.bkm_depth, 0U);
+}
+
+BOOST_AUTO_TEST_CASE(call_bound_recursion_through_a_bkm_decision_table_stops_at_the_depth_limit)
+{
+    // The entry's bound calls the BKM that owns the table, so every evaluation recurses
+    std::string error;
+    auto looping = orion::bre::parse_business_knowledge_model(R"(
+<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" namespace="test">
+  <businessKnowledgeModel name="looping"><encapsulatedLogic><formalParameter name="x"/>
+    <decisionTable hitPolicy="FIRST">
+      <input><inputExpression typeRef="number"><text>x</text></inputExpression></input>
+      <output name="out" typeRef="string"/>
+      <rule><inputEntry><text>&lt;= looping(1)</text></inputEntry><outputEntry><text>"A"</text></outputEntry></rule>
+    </decisionTable>
+  </encapsulatedLogic></businessKnowledgeModel>
+</definitions>)", "looping", error);
+    BOOST_REQUIRE_MESSAGE(looping != nullptr, error);
+
+    orion::bre::BKMManager manager;
+    manager.add_bkm(std::move(looping));
+    orion::bre::feel::RegexCache regex_cache;
+    orion::bre::EvaluationContext eval_ctx(regex_cache);
+    eval_ctx.bkm_map = &manager.bkm_map();
+    eval_ctx.max_bkm_depth = 6;
+
+    BOOST_CHECK_EXCEPTION(static_cast<void>(manager.invoke_bkm("looping", {1}, nlohmann::json::object(), eval_ctx)),
+                          std::runtime_error, is_depth_limit_error);
+}
+
+BOOST_AUTO_TEST_CASE(bkm_depth_does_not_accumulate_across_calls)
+{
+    const std::string model = R"(<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" namespace="test">
+  <businessKnowledgeModel name="countdown"><encapsulatedLogic><formalParameter name="n"/>
+    <literalExpression><text>if n = 0 then 0 else countdown(n - 1)</text></literalExpression>
+  </encapsulatedLogic></businessKnowledgeModel>
+  <decision name="first"><literalExpression><text>countdown(10)</text></literalExpression></decision>
+  <decision name="second"><literalExpression><text>countdown(10)</text></literalExpression></decision>
+</definitions>)";
+
+    // Each chain is 11 deep, which fits the default limit; chains must not add up across decisions or evaluations
+    orion::api::BusinessRulesEngine engine;
+    BOOST_REQUIRE(engine.load_dmn_model(model).has_value());
+    for (int round = 0; round < 3; ++round)
+    {
+        const auto result = engine.evaluate(nlohmann::json::object());
+        BOOST_CHECK_EQUAL(result.at("first"), 0);
+        BOOST_CHECK_EQUAL(result.at("second"), 0);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

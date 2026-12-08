@@ -275,7 +275,8 @@ namespace orion::bre::feel {
         pattern_key += "\0"; // Null separator
         pattern_key += flags;
 
-        // CompiledRegex is move-only, so every caller gets its own compiled copy (see header note)
+        // CompiledRegex is move-only, so the cache cannot hand out its stored copy:
+        // every caller receives its own freshly compiled regex
         auto compiled = CompiledRegex::compile(pattern, flags);
         if (!compiled) {
             // Invalid pattern or invalid flags
