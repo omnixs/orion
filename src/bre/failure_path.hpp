@@ -42,7 +42,8 @@ namespace orion::bre::feel
      * True for the forms evaluate() handles on the text before parsing (Evaluator::compile() rejects them)
      * and for function literals. Conservative: false guarantees evaluate() runs the same AST path as a
      * compiled expression, so repeating a failed AST evaluation through evaluate() only fails again.
-     * Linear scan, no allocation; callers store the result at load time.
+     * Linear scan; delimiter tracking does not allocate up to 32 nesting levels. Callers store the
+     * result at load time.
      */
     [[nodiscard]] bool needs_text_path(std::string_view expression);
 }
