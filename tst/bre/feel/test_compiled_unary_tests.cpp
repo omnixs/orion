@@ -11,6 +11,7 @@
 #include "test_helpers.hpp"
 
 #include <array>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 
@@ -68,6 +69,70 @@ BOOST_AUTO_TEST_CASE(compiled_lists_match_like_unary_test_matches)
             BOOST_TEST(actual == expected, "test '" << test << "' candidate '" << candidate << "'");
         }
     }
+}
+
+BOOST_AUTO_TEST_CASE(call_bounds_compile_and_match_like_unary_test_matches)
+{
+    constexpr auto tests = std::to_array<std::string_view>({
+        "<= duration(\"PT31H\")",
+        "> duration(\"PT31H\")",
+        ">= duration(\"PT31H\")",
+        "< duration(\"PT31H\")",
+        "== duration(\"PT31H\")",
+        "  <= duration(\"PT31H\")  ",
+        "<= abs(-5)",
+        "> date(\"2024-01-15\")",
+        "[duration(\"PT1H\")..duration(\"PT2H\")]",
+        "(duration(\"PT1H\")..duration(\"PT2H\")]",
+        "[1..abs(-5))",
+        "]abs(-1)..5[",
+        "<= duration(\"PT31H\"), > duration(\"P3D\")",
+        "\"A\", <= abs(-5), [1..3]",
+    });
+    constexpr auto candidates = std::to_array<std::string_view>({
+        "PT20H", "PT31H", "PT32H", "PT1H30M", "PT1H", "PT2H", "PT3H", "P3D", "P4D", "5", "4", "6", "3", "1", "0",
+        "2024-01-15", "2024-01-14", "2024-01-16", "A", "B", "", "null", "<= duration(\"PT31H\")",
+        "[duration(\"PT1H\")..duration(\"PT2H\")]", "x",
+    });
+
+    // Both forms must agree, including on candidates that make the text path throw
+    const auto outcome = [](const auto& match) -> int {
+        try { return match() ? 1 : 0; }
+        catch (const std::exception&) { return -1; }
+    };
+
+    for (const auto test : tests)
+    {
+        const auto compiled = CompiledUnaryTests::compile(test);
+        BOOST_TEST_REQUIRE(compiled.has_value(), "should compile: " << test);
+        for (const auto candidate : candidates)
+        {
+            const int expected = outcome([&] { return unary_test_matches(test, candidate); });
+            const int actual = outcome([&] {
+                return compiled->matches(UnaryCandidate(std::string(candidate)), get_test_eval_ctx());
+            });
+            BOOST_TEST(actual == expected, "test '" << test << "' candidate '" << candidate << "'");
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(call_bounds_leave_other_single_tests_to_the_text_path)
+{
+    BOOST_TEST(!CompiledUnaryTests::compile("<= 5").has_value());
+    BOOST_TEST(!CompiledUnaryTests::compile("[1..5]").has_value());
+    BOOST_TEST(!CompiledUnaryTests::compile("duration(\"PT1H\")").has_value());
+    BOOST_TEST(!CompiledUnaryTests::compile("not(<= abs(-5))").has_value());
+    // A bound that does not parse is left to unary_test_matches(), which keeps failing at evaluation
+    BOOST_TEST(!CompiledUnaryTests::compile("<= abs(").has_value());
+}
+
+BOOST_AUTO_TEST_CASE(call_bound_failures_surface_like_the_text_path)
+{
+    const auto compiled = CompiledUnaryTests::compile("<= unknown_function_name(1)");
+    BOOST_TEST_REQUIRE(compiled.has_value());
+    BOOST_CHECK_THROW(unary_test_matches("<= unknown_function_name(1)", "1"), std::runtime_error);
+    BOOST_CHECK_THROW(static_cast<void>(compiled->matches(UnaryCandidate("1"), get_test_eval_ctx())),
+                      std::runtime_error);
 }
 
 BOOST_AUTO_TEST_CASE(evaluator_compile_matches_evaluate)

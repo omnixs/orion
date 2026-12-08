@@ -16,7 +16,11 @@
  * Modifications: This file has been modified by ORION contributors. See VCS history.
  */
 #pragma once
+#include <orion/bre/ast_node.hpp>
+#include <orion/bre/evaluation_context.hpp>
 #include <orion/bre/feel/types.hpp>
+#include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -46,18 +50,26 @@ namespace orion::bre::feel {
     };
 
     /**
-     * @brief Comma-separated unary test list (e.g. `"AAA","BBB",>5`) pre-parsed at model load.
+     * @brief Unary test pre-parsed at model load: a comma-separated list (e.g. `"AAA","BBB",>5`), or a
+     *        single comparison/range whose bounds contain FEEL function calls (e.g. `<= duration("PT31H")`).
      *
-     * Matches exactly like unary_test_matches(), but splits the list and classifies literal
-     * items once instead of on every evaluation. Immutable after construction; safe to share
-     * between threads.
+     * Matches exactly like unary_test_matches(), but splits the list, classifies literal items and parses
+     * function-call bounds once instead of on every evaluation. Immutable after construction; safe to
+     * share between threads (the bound ASTs are only read, never cached into).
      */
     class CompiledUnaryTests
     {
     public:
-        /// Returns std::nullopt when @p test is not a comma-separated list of unary tests.
+        /// Returns std::nullopt when @p test is neither a comma-separated list nor a call-bound comparison/range.
         [[nodiscard]] static std::optional<CompiledUnaryTests> compile(std::string_view test);
 
+        /**
+         * @brief Match @p candidate, evaluating function-call bounds with the caller's context
+         * @param eval_ctx Context of the running evaluation (engine-owned regex cache)
+         */
+        [[nodiscard]] bool matches(const UnaryCandidate& candidate, const EvaluationContext& eval_ctx) const;
+
+        /// Same as above with a private context for function-call bounds (constructed only if there are any).
         [[nodiscard]] bool matches(const UnaryCandidate& candidate) const;
 
     private:
@@ -72,7 +84,40 @@ namespace orion::bre::feel {
             std::optional<Duration> duration;
         };
 
-        /// Literal items are pre-classified; any other item keeps its text for unary_test_matches().
-        std::vector<std::variant<Literal, std::string>> items_;
+        /// A comparison/range bound; `ast` is set when the bound text contains a function call.
+        struct Bound
+        {
+            std::string text;
+            std::unique_ptr<ASTNode> ast;
+        };
+
+        enum class CompareOp : std::uint8_t { Less, LessEqual, Greater, GreaterEqual, Equal };
+
+        struct Comparison
+        {
+            std::string text; ///< Trimmed test as written
+            CompareOp op;
+            Bound rhs;
+        };
+
+        struct Range
+        {
+            std::string text; ///< Trimmed test as written
+            bool include_lower;
+            bool include_upper;
+            Bound lower;
+            Bound upper;
+        };
+
+        using Item = std::variant<Literal, std::string, Comparison, Range>;
+
+        [[nodiscard]] static Item compile_item(std::string item);
+        [[nodiscard]] static std::optional<Item> compile_call_bounds(const std::string& item);
+        [[nodiscard]] static bool item_matches(const Item& item, const UnaryCandidate& candidate,
+                                               const EvaluationContext& eval_ctx);
+
+        /// Literal items are pre-classified; comparisons/ranges with function-call bounds keep their parsed
+        /// bounds; any other item keeps its text for unary_test_matches().
+        std::vector<Item> items_;
     };
 }
