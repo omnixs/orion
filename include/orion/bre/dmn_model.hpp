@@ -403,9 +403,9 @@ namespace orion::bre
         std::unique_ptr<ASTNode> expression_ast;
         /**
          * Whether a failed AST evaluation is retried on the expression text. Set at load time from
-         * feel::Evaluator::needs_text_path(); true (retry) when not set. Retrying an expression the AST
-         * already covered only repeats the failure (re-lex, re-parse, re-throw). Independently of this
-         * flag, evaluate() retries when a BKM passed as available_bkms is missing from the context's map.
+         * needs_bkm_text_path(); true (retry) when not set. Retrying an expression the AST already
+         * covered only repeats the failure (re-lex, re-parse, re-throw), whereas the text path can give
+         * another result for text-handled forms and for a leading non-built-in (BKM) call.
          * Without a retry the AST error is rethrown as a bounded feel::make_evaluation_failure_message.
          */
         bool text_fallback = true;

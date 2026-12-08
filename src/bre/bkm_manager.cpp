@@ -250,6 +250,23 @@ namespace orion::bre
         return bkm.invoke(arg_values, input, available_bkms, eval_ctx);
     }
 
+    // First function call of an expression, e.g. PMT(Loan.amount, Loan.rate, Loan.term) in PMT(...)+fee
+    // (CTRE compile-time regex)
+    static auto find_function_call(std::string_view expression)
+    {
+        return ctre::search<R"(\b([A-Za-z][A-Za-z0-9_]*)\s*\(\s*([^)]*)\s*\))">(expression);
+    }
+
+    bool needs_bkm_text_path(std::string_view expression)
+    {
+        if (feel::Evaluator::needs_text_path(expression))
+        {
+            return true;
+        }
+        const auto call = find_function_call(expression);
+        return static_cast<bool>(call) && !is_builtin_function(call.get<1>().to_view());
+    }
+
     // BKM-specific expression evaluator  
     json evaluate_bkm_expression(std::string_view expression,
                                const json& input,
@@ -258,8 +275,7 @@ namespace orion::bre
     {
         // Pattern: PMT(Loan.amount, Loan.rate, Loan.term)+fee
         // First, check if this contains a BKM function call
-        // CTRE compile-time regex for BKM call pattern
-        if (auto match = ctre::search<R"(\b([A-Za-z][A-Za-z0-9_]*)\s*\(\s*([^)]*)\s*\))">(expression))
+        if (auto match = find_function_call(expression))
         {
             std::string func_name = match.get<1>().to_string();
             std::string args_str = match.get<2>().to_string();

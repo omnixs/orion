@@ -92,6 +92,24 @@ inline std::string make_large_boxed_context_dmn(bool failing, std::size_t target
     return dmn;
 }
 
+// The large context from make_large_context_expression() selected from with a trailing selector, a form the evaluator
+// handles on the text (not as a cached AST). The selector calls an undefined function, so the failure is raised after
+// the whole text is tokenized, parsed and evaluated: the cost of the text path that the cached-AST path avoids.
+inline std::string make_large_text_handled_failing_dmn()
+{
+    std::string expression = make_large_context_expression() + ".computedEntryValueForSegment0[missingFunctionInSelector()]";
+    std::string escaped;
+    escaped.reserve(expression.size() + 256);
+    for (const char character : expression)
+    {
+        if (character == '>') escaped += "&gt;";
+        else escaped += character;
+    }
+    return R"(<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" namespace="profile-text-handled">)"
+           R"(<decision id="d_text" name="textHandled"><variable name="textHandled" typeRef="Any"/>)"
+           R"(<literalExpression><text>)" + escaped + "</text></literalExpression></decision></definitions>";
+}
+
 inline nlohmann::json make_large_boxed_context_input()
 {
     return {{"sourceItemCollection", {{{"itemAmount", 1}, {"optionalAttribute", nullptr}},

@@ -18,6 +18,7 @@
 
 #include "orion/bre/ast_node.hpp"
 #include <orion/bre/business_knowledge_model.hpp>
+#include <orion/bre/feel/evaluator.hpp>
 #include <orion/bre/feel/functions.hpp>
 #include <orion/bre/feel/parameter_binder.hpp>
 #include <orion/bre/feel/types.hpp>
@@ -341,6 +342,16 @@ namespace orion::bre
         constexpr auto BOOLEAN_BINARY_OPERATORS = std::to_array<std::string_view>(
             {"<", ">", "<=", ">=", "=", "==", "!=", "and", "or", "in"});
 
+        // Names in error messages are cut to the length make_evaluation_failure_message() keeps of a cause, so a
+        // very long name does not allocate a message of its own size before that bound applies.
+        void append_bounded_name(std::string& message, std::string_view name)
+        {
+            constexpr std::size_t max_name = 256;
+            const std::string_view shown = feel::truncate_utf8(name, max_name);
+            message.append(shown);
+            if (shown.size() < name.size()) message.append("...");
+        }
+
         json resolveVariable(std::string_view name, const json& context, bool unresolved_is_null)
         {
             if (const json* value = find_variable(name, context))
@@ -352,7 +363,7 @@ namespace orion::bre
                 return nullptr;
             }
             std::string message("Undefined variable: '");
-            message.append(name);
+            append_bounded_name(message, name);
             message.push_back('\'');
             throw UndefinedVariableError(message);
         }
@@ -1625,9 +1636,9 @@ namespace orion::bre
             }
 
             {
-                std::ostringstream oss;
-                oss << "Unknown function: " << funcName;
-                throw std::runtime_error(oss.str());
+                std::string message("Unknown function: ");
+                append_bounded_name(message, funcName);
+                throw std::runtime_error(message);
             }
         }           case ASTNodeType::BETWEEN:
             {

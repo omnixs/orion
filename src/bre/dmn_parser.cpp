@@ -19,6 +19,7 @@
 #include <orion/bre/dmn_parser.hpp>
 #include <orion/api/logger.hpp>
 #include <orion/bre/business_knowledge_model.hpp>
+#include <orion/bre/bkm_manager.hpp>
 #include "orion/bre/contract_violation.hpp"
 #include <orion/bre/feel/lexer.hpp>
 #include <orion/bre/feel/parser.hpp>
@@ -1362,7 +1363,7 @@ namespace orion::bre
             
             // Phase 3: Pre-parse expression as AST for performance (cache during model load)
             ld->expression_ast = tryParseExpressionToAST(expression);
-            ld->text_fallback = feel::Evaluator::needs_text_path(expression);
+            ld->text_fallback = needs_bkm_text_path(expression);
             
             if (ld && ld->name.empty()) [[unlikely]]
             {

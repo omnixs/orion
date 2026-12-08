@@ -71,6 +71,13 @@ namespace orion::bre::feel {
     };
 
     /**
+     * @brief Longest prefix of @p text of at most @p limit bytes that does not split a UTF-8 character
+     *
+     * The result views @p text; it is @p text itself when that is not longer than @p limit.
+     */
+    [[nodiscard]] std::string_view truncate_utf8(std::string_view text, size_t limit) noexcept;
+
+    /**
      * @brief Message for a failed FEEL evaluation, bounded regardless of expression size
      *
      * Names at most the first 120 characters of @p expression plus its length, and keeps the

@@ -156,4 +156,15 @@ namespace orion::bre
                                          const nlohmann::json& input,
                                          const std::map<std::string, const BusinessKnowledgeModel*, std::less<>>& available_bkms,
                                          const EvaluationContext& eval_ctx);
+
+    /**
+     * @brief Whether evaluate_bkm_expression() can give a result that the compiled AST of the expression cannot
+     *
+     * True for the forms feel::Evaluator::needs_text_path() reports and when the first function call of the
+     * expression is not a built-in, which evaluate_bkm_expression() resolves through available_bkms (and
+     * which ignores the rest of the expression beyond a trailing "+name"). Otherwise it re-runs the same
+     * evaluation, so repeating a failed AST evaluation only fails again. Linear scan; callers store the
+     * result at load time.
+     */
+    [[nodiscard]] bool needs_bkm_text_path(std::string_view expression);
 } // namespace orion::bre

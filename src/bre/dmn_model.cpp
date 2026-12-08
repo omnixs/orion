@@ -762,27 +762,6 @@ namespace orion::bre
 
     namespace
     {
-        using BkmMap = std::map<std::string, const BusinessKnowledgeModel*, std::less<>>;
-
-        // The AST resolves BKMs only through eval_ctx.bkm_map, the text path through available_bkms.
-        // The text path can therefore succeed where the AST failed only if the context lacks a BKM
-        // that is available. Checked on the failure path only; the engine passes equal maps.
-        [[nodiscard]] bool context_lacks_available_bkms(const BkmMap& available_bkms, const EvaluationContext& eval_ctx)
-        {
-            if (available_bkms.empty() || eval_ctx.bkm_map == &available_bkms) return false;
-            const BkmMap* const in_context = eval_ctx.bkm_map;
-            if (in_context == nullptr) return true;
-            return std::ranges::any_of(available_bkms, [in_context](const auto& entry) {
-                const auto found = in_context->find(entry.first);
-                return found == in_context->end() || found->second != entry.second;
-            });
-        }
-
-        [[nodiscard]] bool retry_on_text(bool text_fallback, const BkmMap& available_bkms, const EvaluationContext& eval_ctx)
-        {
-            return text_fallback || context_lacks_available_bkms(available_bkms, eval_ctx);
-        }
-
         // Same wrapped error the text path reports (feel::Evaluator::evaluate), bounded for long expressions.
         [[noreturn]] void rethrow_bounded(std::string_view expression, const std::exception& error)
         {
@@ -811,13 +790,13 @@ namespace orion::bre
             }
             catch (const std::runtime_error& error)
             {
-                if (!retry_on_text(text_fallback, available_bkms, eval_ctx)) rethrow_bounded(expression_text, error);
-                // AST evaluation failed (FEEL error), fall back to legacy evaluation
+                // FEEL error: retried on the text only when that can give a different result
+                if (!text_fallback) rethrow_bounded(expression_text, error);
             }
             catch (const nlohmann::json::exception& error)
             {
-                if (!retry_on_text(text_fallback, available_bkms, eval_ctx)) rethrow_bounded(expression_text, error);
-                // JSON operation failed, fall back to legacy evaluation
+                // JSON operation failed
+                if (!text_fallback) rethrow_bounded(expression_text, error);
             }
         }
 

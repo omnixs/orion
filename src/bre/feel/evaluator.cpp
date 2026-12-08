@@ -752,6 +752,13 @@ namespace orion::bre::feel {
 
     } // namespace
 
+    std::string_view truncate_utf8(std::string_view text, size_t limit) noexcept
+    {
+        if (text.size() <= limit) return text;
+        while (limit > 0 && (static_cast<unsigned char>(text[limit]) & 0xC0) == 0x80) --limit;
+        return text.substr(0, limit);
+    }
+
     std::string make_evaluation_failure_message(std::string_view expression, std::string_view cause)
     {
         constexpr std::string_view prefix = "FEEL expression evaluation failed: ";
@@ -761,24 +768,17 @@ namespace orion::bre::feel {
         // A message built below stays under ~450 bytes, so only foreign or oversized ones are cut.
         constexpr size_t max_message = 480;
 
-        // Cut at a UTF-8 character boundary
-        const auto bounded = [](std::string_view text, size_t limit) {
-            if (text.size() <= limit) return text;
-            while (limit > 0 && (static_cast<unsigned char>(text[limit]) & 0xC0) == 0x80) --limit;
-            return text.substr(0, limit);
-        };
-
         if (cause.starts_with(prefix))
         {
             if (cause.size() <= max_message)
             {
                 return std::string(cause);
             }
-            return std::string(bounded(cause, max_message - ellipsis.size())).append(ellipsis);
+            return std::string(truncate_utf8(cause, max_message - ellipsis.size())).append(ellipsis);
         }
 
-        const std::string_view excerpt = bounded(expression, max_excerpt);
-        const std::string_view cause_head = bounded(cause, max_cause);
+        const std::string_view excerpt = truncate_utf8(expression, max_excerpt);
+        const std::string_view cause_head = truncate_utf8(cause, max_cause);
         std::string message;
         message.reserve(prefix.size() + excerpt.size() + cause_head.size() + 40);
         message.append(prefix).append(excerpt);
@@ -794,24 +794,42 @@ namespace orion::bre::feel {
         return message;
     }
 
-    json Evaluator::evaluate(std::string_view expression, const json& input, const EvaluationContext& eval_ctx)
+    namespace {
+    // Text-level interceptors that run before the expression is parsed
+    [[nodiscard]] std::optional<json> try_evaluate_on_text(
+        std::string_view expression,
+        const json& input,
+        const EvaluationContext& eval_ctx)
     {
         if (auto sort_with_lambda = try_evaluate_sort_with_lambda_precedes(expression, input, eval_ctx);
             sort_with_lambda.has_value())
         {
-            return sort_with_lambda.value();
+            return sort_with_lambda;
         }
 
         if (auto filter_or_projection = try_evaluate_list_filter_or_projection(expression, input, eval_ctx);
             filter_or_projection.has_value())
         {
-            return filter_or_projection.value();
+            return filter_or_projection;
         }
 
-        if (auto list_replace_match = try_evaluate_list_replace_match_overload(expression, input, eval_ctx);
-            list_replace_match.has_value())
+        return try_evaluate_list_replace_match_overload(expression, input, eval_ctx);
+    }
+    } // namespace
+
+    json Evaluator::evaluate(std::string_view expression, const json& input, const EvaluationContext& eval_ctx)
+    {
+        try
         {
-            return list_replace_match.value();
+            if (auto text_result = try_evaluate_on_text(expression, input, eval_ctx); text_result.has_value())
+            {
+                return std::move(text_result).value();
+            }
+        }
+        catch (const std::runtime_error& e)
+        {
+            // Same bound as the AST path below; other exception types keep propagating unchanged
+            throw std::runtime_error(make_evaluation_failure_message(expression, e.what()));
         }
 
         // AST-based evaluation path (all FEEL features supported)
