@@ -37,7 +37,7 @@ using namespace orion::api;
 // ============================================================================
 
 static const char* kCalcDiscountA1_DMN = R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<definitions namespace="http://onedecision.io/examples/" name="Calculate Price Decision Model" id="A.1" xmlns="https://www.omg.org/spec/DMN/20230324/DMN15.xsd">
+<definitions namespace="http://onedecision.io/examples/" name="Calculate Price Decision Model" id="A.1" xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/">
     <description>Implements the pricing model</description>
     <inputData name="age">
         <variable typeRef="ns2:number" name="age" xmlns:ns2="https://www.omg.org/spec/DMN/20230324/FEEL/">
@@ -149,7 +149,7 @@ static const char* kCalcDiscountA1_Input6 = R"({"age": 25, "priority": true})";
 // ============================================================================
 
 static const char* kCalcDiscountA2_DMN = R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<definitions namespace="http://onedecision.io/examples/" name="Calculate Price Decision Model" id="A.2" xmlns="https://www.omg.org/spec/DMN/20230324/DMN15.xsd">
+<definitions namespace="http://onedecision.io/examples/" name="Calculate Price Decision Model" id="A.2" xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/">
     <description>Implements the pricing model</description>
     <inputData name="age">
         <variable typeRef="ns2:number" name="age" xmlns:ns2="https://www.omg.org/spec/DMN/20230324/FEEL/">
@@ -231,7 +231,7 @@ static const char* kCalcDiscountA2_Input = R"({"age": 19, "priority": true})";
 // ============================================================================
 
 static const char* kOrderDiscount_DMN = R"(<?xml version="1.0" encoding="UTF-8"?>
-<definitions xmlns="https://www.omg.org/spec/DMN/20230324/DMN15.xsd" id="definitions" name="definitions" namespace="http://camunda.org/schema/1.0/dmn" xmlns:feel="https://www.omg.org/spec/DMN/20230324/FEEL/">
+<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" id="definitions" name="definitions" namespace="http://camunda.org/schema/1.0/dmn" xmlns:feel="https://www.omg.org/spec/DMN/20230324/FEEL/">
   <decision id="order-discount" name="Order Discount">
     <decisionTable id="decisionTable">
       <input id="input1" label="Amount">
